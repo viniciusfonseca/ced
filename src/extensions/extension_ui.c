@@ -35,7 +35,7 @@ void ced_extension_preview_body(cui_ctx *ui, CedExtensionPreviewView *view, CedE
         view->serial = preview->serial;
     }
     if (*preview->error) {
-        view->graph.geometry_pending = false;
+        view->graph.geometry_pending = view->graph.endpoint_pending = false;
         cui_row(ui, .pad = 8, .gap = 6, .align = CUI_ALIGN_CENTER) {
             cui_text(ui, preview->error, .width = CUI_FILL);
             if (cui_button(ui, "Retry", .size = CUI_SIZE_SM)) ced_extensions_preview_clear(instance->manager);
@@ -48,8 +48,10 @@ void ced_extension_preview_body(cui_ctx *ui, CedExtensionPreviewView *view, CedE
         cJSON *edit = ced_extension_graph_body(ui, &view->graph, preview, editable, busy);
         if (edit) {
             const char *type = ced_ext_json_string(edit, "type");
-            if (ced_extensions_graph_edit(instance, renderer, document, edit))
-                view->graph.geometry_pending = type && (!strcmp(type, "moveNode") || !strcmp(type, "resizeNode"));
+            if (ced_extensions_graph_edit(instance, renderer, document, edit) && type) {
+                view->graph.geometry_pending = !strcmp(type, "moveNode") || !strcmp(type, "resizeNode");
+                view->graph.endpoint_pending = !strcmp(type, "moveLinkEnd");
+            }
             cJSON_Delete(edit);
         }
         return;
@@ -95,6 +97,13 @@ const CedExtensionTab *ced_extension_tab_find(CedExtensions *m, const char *id,
     return NULL;
 }
 
+bool ced_extension_tab_has_solutions(CedExtensions *manager, const char *selected) {
+    CedExtensionInstance *instance;
+    size_t index;
+    return ced_extension_tab_find(manager, selected, &instance, &index) &&
+        cJSON_GetObjectItemCaseSensitive(instance->tabs[index].model, "solutions");
+}
+
 bool ced_extension_tab_buttons(cui_ctx *ui, CedExtensions *m, bool terminal, char *selected) {
     bool clicked = false;
     if (!m) return false;
@@ -108,7 +117,8 @@ bool ced_extension_tab_buttons(cui_ctx *ui, CedExtensions *m, bool terminal, cha
             cui_push_id(ui, tab->id);
             const cui_button_opts options = {.size = CUI_SIZE_SM, .variant = CUI_BUTTON_GHOST,
                 .tooltip = tab->title, .selected = !strcmp(tab->id, selected)};
-            if (terminal ? cui_button_ex(ui, tab->title, &options) : cui_icon_button_ex(ui, CUI_ICON_PACKAGE, &options)) {
+            const char *icon = tab->layers_icon ? CUI_ICON_LAYERS : CUI_ICON_PACKAGE;
+            if (terminal ? cui_button_ex(ui, tab->title, &options) : cui_icon_button_ex(ui, icon, &options)) {
                 snprintf(selected, 257, "%s", tab->id);
                 clicked = true;
             }
@@ -190,6 +200,23 @@ static bool tab_list_button(cui_ctx *ui, const char *label, const char *icon, bo
     ui->nodes[node].flags |= CUI_NF_CLIP;
     return clicked;
 }
+
+static void tab_solutions(cui_ctx *ui, CedExtensionInstance *instance, const cJSON *solutions, bool busy) {
+    bool disabled = busy || !(instance->record.granted & CED_EXT_READ);
+    int index = 0;
+    cui_push_id(ui, "solutions");
+    const cJSON *item;
+    cJSON_ArrayForEach(item, solutions) {
+        cui_push_id_int(ui, index++);
+        int button = ui->node_count;
+        bool clicked = tab_list_button(ui, item->valuestring, CUI_ICON_FILE, disabled);
+        ui->nodes[button].radius = CUI_CORNERS(0);
+        if (clicked) ced_extensions_open_solution(instance, item->valuestring);
+        cui_pop_id(ui);
+    }
+    cui_pop_id(ui);
+}
+
 
 static void tab_groups(cui_ctx *ui, CedExtensionInstance *instance, size_t index,
     const cJSON *groups, bool *busy) {
@@ -555,9 +582,10 @@ void ced_extension_tab_body(cui_ctx *ui, CedExtensions *m, const char *selected)
     CedExtensionInstance *instance;
     size_t index;
     if (!ced_extension_tab_find(m, selected, &instance, &index)) return;
+    CedExtensionTabState *state = &instance->tabs[index];
+    bool solution_list = cJSON_GetObjectItemCaseSensitive(state->model, "solutions") != NULL;
     cui_push_id(ui, selected);
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8, .gap = 6) {
-        CedExtensionTabState *state = &instance->tabs[index];
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = solution_list ? 0 : 8, .gap = solution_list ? 0 : 6) {
         if (instance->rebind_workspace && !m->trusted) {
             cui_secondary(ui, "Loading workspace…");
         } else if (!m->trusted) {
@@ -579,6 +607,9 @@ void ced_extension_tab_body(cui_ctx *ui, CedExtensions *m, const char *selected)
                 const cJSON *input = cJSON_GetObjectItemCaseSensitive(model, "input");
                 const cJSON *selectors = cJSON_GetObjectItemCaseSensitive(model, "selectors");
                 const cJSON *groups = cJSON_GetObjectItemCaseSensitive(model, "groups");
+                const cJSON *solutions = cJSON_GetObjectItemCaseSensitive(model, "solutions");
+                const char *create_solution = ced_ext_json_string(model, "createSolution");
+                const char *refresh_solution = ced_ext_json_string(model, "refreshSolution");
                 const char *text = ced_ext_json_string(model, "text");
                 if (chat) {
                     cui_row(ui, .width = CUI_FILL, .gap = 4, .align = CUI_ALIGN_CENTER, .wrap = true) {
@@ -597,10 +628,25 @@ void ced_extension_tab_body(cui_ctx *ui, CedExtensions *m, const char *selected)
                 if (chat) tab_chat_scroll(ui, state, chat, text);
                 else {
                     state->chat_open = false;
-                    cui_scroll(ui, .id = "contents", .height = CUI_FILL, .width = CUI_FILL, .gap = 4) {
+                    if (solutions) {
+                        cui_row(ui, .width = CUI_FILL, .justify = CUI_JUSTIFY_END, .gap = 4) {
+                            cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 4) {
+                                tab_buttons(ui, instance, index, actions, &busy);
+                            }
+                            if (create_solution && cui__icon_button_id(ui, cui_make_id(ui, "create-solution"), CUI_ICON_PLUS,
+                                    &(cui_button_opts){.size = CUI_SIZE_SM, .tooltip = "New solution",
+                                        .disabled = busy || input || !(instance->record.granted & CED_EXT_EDIT)}))
+                                busy = ced_extensions_tab_action(instance, index, create_solution, "");
+                            if (refresh_solution && cui__icon_button_id(ui, cui_make_id(ui, "refresh-solution"), CUI_ICON_REFRESH_CW,
+                                    &(cui_button_opts){.size = CUI_SIZE_SM, .tooltip = "Refresh solutions", .disabled = busy}))
+                                busy = ced_extensions_tab_action(instance, index, refresh_solution, "");
+                        }
+                    }
+                    cui_scroll(ui, .id = "contents", .height = CUI_FILL, .width = CUI_FILL, .gap = solutions ? 0 : 4) {
                         if (*text) cui_text(ui, text, .width = CUI_FILL);
                         if (groups) tab_groups(ui, instance, index, groups, &busy);
-                        tab_buttons(ui, instance, index, actions, &busy);
+                        if (solutions) tab_solutions(ui, instance, solutions, busy);
+                        else tab_buttons(ui, instance, index, actions, &busy);
                     }
                 }
                 const cJSON *approval = cJSON_GetObjectItemCaseSensitive(chat, "approval");
@@ -622,7 +668,7 @@ void ced_extension_tab_body(cui_ctx *ui, CedExtensions *m, const char *selected)
                     if (chat) tab_composer(ui, instance, index, input, selectors, &busy);
                     else cui_row(ui, .width = CUI_FILL, .gap = 4, .align = CUI_ALIGN_END) {
                         int changed = cui_input(ui, "tab-input", state->input, sizeof state->input,
-                            .placeholder = placeholder, .width = CUI_FILL,
+                            .placeholder = placeholder, .width = CUI_FILL, .autofocus = create_solution != NULL,
                             .disabled = disabled || state->submitted);
                         bool send = cui_button(ui, ced_ext_json_string(input, "label"), .size = CUI_SIZE_SM,
                             .variant = CUI_BUTTON_PRIMARY, .disabled = busy || disabled || !*state->input);
@@ -733,10 +779,10 @@ void ced_extensions_ui(cui_ctx *ui, CedExtensions *m) {
                         *i->error = 0;
                     }
                     if (cui_button(ui, "Uninstall", .size = CUI_SIZE_SM) && !m->job.running) ced_extensions_job(m, EXT_UNINSTALL, i->record.manifest.id);
-                    if (*i->session && m->host.open_log && cui_button(ui, "Open Log", .size = CUI_SIZE_SM)) {
+                    if (*i->session && m->host.open_document && cui_button(ui, "Open Log", .size = CUI_SIZE_SM)) {
                         char relative[300], path[CED_PATH];
                         snprintf(relative, sizeof relative, "logs/extensions/%s/%s.log", i->session, i->record.manifest.id);
-                        if (ced_join(path, sizeof path, m->profile, relative)) m->host.open_log(m->host.user, path);
+                        if (ced_join(path, sizeof path, m->profile, relative)) m->host.open_document(m->host.user, path);
                         m->manage_open = false;
                     }
                 }

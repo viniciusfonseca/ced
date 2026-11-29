@@ -9,7 +9,7 @@ typedef struct {
     const CedExtensionGraph *graph;
     const CedExtensionGraphView *view;
     cui_id wheel_id;
-    int hover_node, hover_link, corner_node, hover_corner;
+    int hover_node, hover_link, corner_node, hover_corner, hover_end;
     CedGraphAnchor hover_anchor;
     cui_vec2 mouse;
     bool hover, focus_visible;
@@ -17,6 +17,7 @@ typedef struct {
 
 static const float min_zoom = .25f, max_zoom = 4;
 enum { CORNER_EAST = 1, CORNER_SOUTH = 2 };
+enum { LINK_END_NONE, LINK_END_FROM, LINK_END_TO };
 
 static GraphTransform graph_transform(cui_rect bounds, const CedExtensionGraphView *v) {
     float z = v->zoom * fminf(bounds.w / CED_GRAPH_WIDTH, bounds.h / (CED_GRAPH_HEIGHT - CED_GRAPH_TOP));
@@ -58,9 +59,13 @@ static cui_vec2 node_anchor(CedGraphNode n, CedGraphAnchor a) {
     }
 }
 
-static CedGraphAnchor nearest_anchor(const CedExtensionGraph *g, cui_vec2 p) {
+static bool same_anchor(CedGraphAnchor a, CedGraphAnchor b) {
+    return a.node == b.node && a.side == b.side && fabs(a.offset - b.offset) < 1e-6;
+}
+
+static CedGraphAnchor nearest_anchor(const CedExtensionGraph *g, cui_vec2 p, float scale) {
     CedGraphAnchor best = {.node = -1};
-    float distance = 12;
+    float distance = 12 / scale;
     for (int i = g->node_count - 1; i >= 0; i--) {
         CedGraphNode n = g->nodes[i];
         double horizontal = cui__clampf((p.x - n.x) / n.w, 0, 1);
@@ -69,8 +74,16 @@ static CedGraphAnchor nearest_anchor(const CedExtensionGraph *g, cui_vec2 p) {
             CedGraphAnchor a = {i, side, side % 2 ? vertical : horizontal};
             cui_vec2 end = node_anchor(n, a);
             float d = hypotf(end.x - p.x, end.y - p.y);
-            if (d < distance) { best = a; distance = d; }
+            if (d < distance && d <= fminf(n.w, n.h) * .25f) { best = a; distance = d; }
         }
+    }
+    if (best.node >= 0) {
+        CedGraphNode n = g->nodes[best.node];
+        CedGraphAnchor center = {best.node, best.side, .5};
+        cui_vec2 mid = node_anchor(n, center);
+        float length = best.side % 2 ? n.h : n.w;
+        if (hypotf(mid.x - p.x, mid.y - p.y) <= fminf(14 / scale, length * .25f))
+            best = center;
     }
     return best;
 }
@@ -97,6 +110,51 @@ static CedGraphNode displayed_node(const GraphPaint *paint, int i) {
 
 static cui_vec2 graph_endpoint(const GraphPaint *paint, GraphTransform t, CedGraphAnchor a) {
     return screen(t, node_anchor(displayed_node(paint, a.node), a));
+}
+
+static CedGraphAnchor link_anchor(const CedGraphLink *link, int end) {
+    return end == LINK_END_FROM ? link->from : link->to;
+}
+
+static void hover_endpoint(GraphPaint *paint, GraphTransform t) {
+    float best = 8;
+    cui_vec2 mouse = screen(t, paint->mouse);
+    for (int i = paint->graph->link_count - 1; i >= 0; i--) {
+        if (!paint->view->selected_links[i]) continue;
+        const CedGraphLink *link = &paint->graph->links[i];
+        for (int end = LINK_END_FROM; end <= LINK_END_TO; end++) {
+            cui_vec2 p = graph_endpoint(paint, t, link_anchor(link, end));
+            float distance = hypotf(mouse.x - p.x, mouse.y - p.y);
+            if (distance < best) {
+                best = distance;
+                paint->hover_link = i;
+                paint->hover_end = end;
+            }
+        }
+    }
+}
+
+typedef struct {
+    cui_vec2 point;
+    int side;
+    bool attached;
+} WireEnd;
+
+static WireEnd displayed_end(const GraphPaint *paint, GraphTransform t, int i, int end) {
+    const CedExtensionGraphView *v = paint->view;
+    const CedGraphLink *link = &paint->graph->links[i];
+    CedGraphAnchor a = link_anchor(link, end);
+    if (v->drag_link == i && v->drag_end == end) {
+        if (v->endpoint_pending) a = v->endpoint_drop;
+        else if (v->pressed && v->moved) {
+            a = paint->hover_anchor;
+            if (a.node < 0) {
+                int opposite = end == LINK_END_FROM ? link->to.side : link->from.side;
+                return (WireEnd){screen(t, paint->mouse), (opposite + 2) % GRAPH_SIDE_COUNT, false};
+            }
+        }
+    }
+    return (WireEnd){graph_endpoint(paint, t, a), a.side, true};
 }
 
 static cui_vec2 along(cui_vec2 a, int side, float distance, float perpendicular) {
@@ -287,7 +345,8 @@ static void paint_graph(cui_ctx *ui, cui_node *node, void *data) {
     cui_color acc = CUI_C(ui, ACCENT);
     for (int i = 0; i < g->link_count; i++) {
         const CedGraphLink *l = &g->links[i];
-        draw_wire(ui, graph_endpoint(paint, t, l->from), l->from.side, graph_endpoint(paint, t, l->to), l->to.side,
+        WireEnd from = displayed_end(paint, t, i, LINK_END_FROM), to = displayed_end(paint, t, i, LINK_END_TO);
+        draw_wire(ui, from.point, from.side, to.point, to.side,
                   l->style, t.scale, v->selected_links[i] || paint->hover_link == i ? acc : cui_alpha(acc, .78f),
                   v->selected_links[i], bounds);
     }
@@ -298,10 +357,17 @@ static void paint_graph(cui_ctx *ui, cui_node *node, void *data) {
 
     for (int i = 0; i < g->link_count; i++) {
         const CedGraphLink *l = &g->links[i];
-        draw_endpoint(ui, graph_endpoint(paint, t, l->from), l->from.side,
-                     l->direction == GRAPH_BACKWARD || l->direction == GRAPH_BOTH, t.scale, acc);
-        draw_endpoint(ui, graph_endpoint(paint, t, l->to), l->to.side,
-                     l->direction == GRAPH_FORWARD || l->direction == GRAPH_BOTH, t.scale, acc);
+        for (int end = LINK_END_FROM; end <= LINK_END_TO; end++) {
+            WireEnd e = displayed_end(paint, t, i, end);
+            bool arrow = l->direction == GRAPH_BOTH ||
+                l->direction == (end == LINK_END_FROM ? GRAPH_BACKWARD : GRAPH_FORWARD);
+            if (e.attached) draw_endpoint(ui, e.point, e.side, arrow, t.scale, acc);
+            if (g->link_end_edits && v->selected_links[i]) {
+                bool active = (paint->hover_link == i && paint->hover_end == end) || !e.attached;
+                cui_draw_circle(ui, e.point, active ? 6 : 5, acc);
+                cui_draw_circle(ui, e.point, active ? 4 : 3, CUI_C(ui, SURFACE));
+            }
+        }
     }
     bool wiring = v->linking || (v->pressed && v->moved && v->press_anchor.node >= 0);
     if (wiring) {
@@ -356,19 +422,28 @@ static bool add_anchor(cJSON *link, const char *name, CedGraphAnchor a) {
 }
 
 static cJSON *link_edit(CedExtensionGraphView *v, const CedExtensionGraph *g, CedGraphAnchor from, CedGraphAnchor to) {
-    if (from.node == to.node && from.side == to.side && from.offset == to.offset) {
-        v->status = "Choose a different border point.";
-        return NULL;
-    }
-    if (g->link_count == CED_GRAPH_MAX_LINKS) {
-        v->status = "Link limit reached.";
-        return NULL;
-    }
+    if (same_anchor(from, to)) return NULL;
+    if (g->link_count == CED_GRAPH_MAX_LINKS) return NULL;
     cJSON *edit = cJSON_CreateObject(), *link = edit ? cJSON_AddObjectToObject(edit, "link") : NULL;
     if (link && cJSON_AddStringToObject(edit, "type", "addLink") &&
         add_anchor(link, "from", from) && add_anchor(link, "to", to) &&
         cJSON_AddStringToObject(link, "style", ced_graph_styles[v->style]) &&
         cJSON_AddStringToObject(link, "direction", ced_graph_directions[v->direction])) return edit;
+    cJSON_Delete(edit);
+    return NULL;
+}
+
+static cJSON *move_link_end(CedExtensionGraphView *v, const CedExtensionGraph *g, CedGraphAnchor a) {
+    const CedGraphLink *link = &g->links[v->drag_link];
+    if (a.node < 0 || same_anchor(a, link->from) || same_anchor(a, link->to)) return NULL;
+    cJSON *edit = cJSON_CreateObject();
+    if (edit && cJSON_AddStringToObject(edit, "type", "moveLinkEnd") &&
+        cJSON_AddNumberToObject(edit, "linkIndex", v->drag_link) &&
+        cJSON_AddStringToObject(edit, "end", v->drag_end == LINK_END_FROM ? "from" : "to") &&
+        add_anchor(edit, "anchor", a)) {
+        v->endpoint_drop = a;
+        return edit;
+    }
     cJSON_Delete(edit);
     return NULL;
 }
@@ -387,7 +462,8 @@ static void select_at(CedExtensionGraphView *v, int node, int link, bool extend)
 static cJSON *finish_gesture(CedExtensionGraphView *v, const GraphPaint *paint, bool editable, bool extend) {
     const CedExtensionGraph *g = paint->graph;
     CedGraphAnchor to = paint->hover_anchor;
-    v->status = NULL;
+    if (v->drag_end != LINK_END_NONE)
+        return editable && v->moved ? move_link_end(v, g, to) : NULL;
     if (editable && v->moved && v->drag_node >= 0) {
         const CedGraphNode *node = &g->nodes[v->drag_node];
         if (v->resize_corner >= 0) {
@@ -497,10 +573,12 @@ static cJSON *graph_input(cui_ctx *ui, CedExtensionGraphView *v, GraphPaint *p, 
     p->hover = hit.hovered;
     if (p->hover) {
         p->hover_node = node_at(p->graph, p->mouse);
-        if (editable) {
-            p->hover_anchor = nearest_anchor(p->graph, p->mouse);
+        bool wiring = v->linking || (v->pressed && (v->press_anchor.node >= 0 || v->drag_end != LINK_END_NONE));
+        if (editable && !wiring && !v->pressed && p->graph->link_end_edits) hover_endpoint(p, t);
+        if (editable && p->hover_end == LINK_END_NONE) {
+            p->hover_anchor = nearest_anchor(p->graph, p->mouse, t.scale);
             int node = p->hover_node >= 0 ? p->hover_node : p->hover_anchor.node;
-            if (!v->linking && node >= 0) {
+            if (!wiring && node >= 0) {
                 p->hover_corner = corner_at(&p->graph->nodes[node], p->mouse, t.scale);
                 if (p->hover_corner >= 0) {
                     p->corner_node = node;
@@ -508,20 +586,28 @@ static cJSON *graph_input(cui_ctx *ui, CedExtensionGraphView *v, GraphPaint *p, 
                 }
             }
         }
-        if (p->corner_node < 0 && p->hover_node < 0 && p->hover_anchor.node < 0) p->hover_link = link_at(p, t);
-        if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) v->linking = false;
+        if (p->hover_end == LINK_END_NONE && p->corner_node < 0 && p->hover_node < 0 && p->hover_anchor.node < 0)
+            p->hover_link = link_at(p, t);
+    }
+    if (cui_key_pressed(ui, CUI_KEY_ESCAPE) && (p->hover || v->pressed)) {
+        v->linking = false;
+        if (v->pressed && v->drag_end != LINK_END_NONE) v->pressed = false;
     }
     if (p->hover && hit.pressed && cui_mouse_clicked(ui, CUI_MOUSE_LEFT)) {
         v->pressed = true;
         v->moved = false;
         v->press = p->mouse;
         v->press_anchor = p->hover_anchor;
+        v->drag_link = p->hover_link;
+        v->drag_end = p->hover_end;
         v->resize_corner = p->hover_corner;
-        v->drag_node = editable && !v->linking && v->press_anchor.node < 0
+        v->drag_node = editable && !v->linking && v->drag_end == LINK_END_NONE && v->press_anchor.node < 0
             ? (p->hover_corner >= 0 ? p->corner_node : p->hover_node) : -1;
     }
-    if (v->pressed ? v->resize_corner >= 0 : p->hover_corner >= 0) cui__set_cursor(ui, CUI_CURSOR_RESIZE_EW);
-    else if (v->pressed && v->drag_node >= 0) cui__set_cursor(ui, CUI_CURSOR_MOVE);
+    int corner = v->pressed ? v->resize_corner : p->hover_corner;
+    if (corner >= 0) cui__set_cursor(ui, corner == 0 || corner == (CORNER_EAST | CORNER_SOUTH)
+                                     ? CUI_CURSOR_RESIZE_NWSE : CUI_CURSOR_RESIZE_NESW);
+    else if (v->pressed && (v->drag_node >= 0 || v->drag_end != LINK_END_NONE)) cui__set_cursor(ui, CUI_CURSOR_MOVE);
     else if (p->hover_anchor.node >= 0 || p->hover_node >= 0 || p->hover_link >= 0) cui__set_cursor(ui, CUI_CURSOR_HAND);
     if (!v->pressed) return NULL;
 
@@ -666,16 +752,17 @@ cJSON *ced_extension_graph_body(cui_ctx *ui, CedExtensionGraphView *v, const Ced
     if (v->key != preview->key) {
         v->key = preview->key;
         v->editing = v->linking = v->pressed = false;
-        v->status = NULL;
     }
     if (v->serial != preview->serial) {
         const CedExtensionGraph *g = preview->graph;
         bool moved = v->geometry_pending && v->drag_node >= 0 && v->drag_node < g->node_count &&
             g->nodes[v->drag_node].x == v->drag_x && g->nodes[v->drag_node].y == v->drag_y &&
             g->nodes[v->drag_node].w == v->drag_w && g->nodes[v->drag_node].h == v->drag_h;
-        if (!moved) clear_selection(v);
+        bool reattached = v->endpoint_pending && v->drag_link >= 0 && v->drag_link < g->link_count &&
+            same_anchor(link_anchor(&g->links[v->drag_link], v->drag_end), v->endpoint_drop);
+        if (!moved && !reattached) clear_selection(v);
     }
-    if (!busy || v->serial != preview->serial) v->geometry_pending = false;
+    if (!busy || v->serial != preview->serial) v->geometry_pending = v->endpoint_pending = false;
     v->serial = preview->serial;
 
     cui_row(ui, .width = CUI_FILL, .gap = 8, .wrap = true) {
@@ -694,10 +781,6 @@ cJSON *ced_extension_graph_body(cui_ctx *ui, CedExtensionGraphView *v, const Ced
             cui_pop_disabled(ui);
         }
     }
-    const char *status = "Read-only diagram.";
-    if (editable) status = v->status ? v->status :
-        v->linking ? "Choose a border point to finish the link. Esc cancels." : "Right-click the canvas or a node to open its menu.";
-    cui_secondary(ui, status);
     GraphPaint *paint = cui__frame_alloc(ui, sizeof *paint);
     *paint = (GraphPaint){.graph = preview->graph, .view = v, .hover_node = -1, .hover_link = -1,
         .hover_corner = -1, .corner_node = -1, .hover_anchor = {.node = -1},

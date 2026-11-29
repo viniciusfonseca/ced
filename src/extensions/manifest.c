@@ -94,7 +94,7 @@ static bool presentation(const cJSON *object, const char *key, char *out, size_t
 
 static bool parse_tabs(const cJSON *list, CedExtensionManifest *manifest, char *error) {
     if (!list) return true;
-    static const char *const fields[] = {"id", "title", "panel", "command", NULL};
+    static const char *const fields[] = {"id", "title", "panel", "command", "icon", NULL};
     if (!manifest->executable || !cJSON_IsArray(list) ||
         cJSON_GetArraySize(list) > CED_EXTENSION_TAB_LIMIT) return false;
     const cJSON *entry;
@@ -113,6 +113,12 @@ static bool parse_tabs(const cJSON *list, CedExtensionManifest *manifest, char *
             if (!strcmp(manifest->tabs[i].id, tab->id) || manifest->tabs[i].command == tab->command)
                 return false;
         tab->terminal = !strcmp(panel, "terminal");
+        const cJSON *icon = cJSON_GetObjectItemCaseSensitive(entry, "icon");
+        if (icon) {
+            if (tab->terminal || !cJSON_IsString(icon) ||
+                (strcmp(icon->valuestring, "package") && strcmp(icon->valuestring, "layers"))) return false;
+            tab->layers_icon = !strcmp(icon->valuestring, "layers");
+        }
         manifest->tab_count++;
     }
     return true;

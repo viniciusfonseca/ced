@@ -110,6 +110,7 @@ and an `edit` object. The edit is one of these forms.
 {"type":"resizeNode","node":0,"x":140,"y":170,"width":190,"height":80}
 {"type":"removeElements","nodes":[0,2],"links":[1]}
 {"type":"removeNodes","nodes":[0,2]}
+{"type":"moveLinkEnd","linkIndex":0,"end":"to","anchor":{"node":1,"side":"left","offset":0.5}}
 {"type":"addLink","link":{"from":{"node":0,"side":"right","offset":0.3},"to":{"node":1,"side":"left","offset":0.7},"style":"dashed","direction":"both"}}
 ```
 
@@ -118,6 +119,10 @@ Node indices refer to the graph for the document revision in the invocation.
 new node. `resizeNode` changes the position and size in one edit.
 `removeElements` deletes the specified node and link indices, plus any links
 attached to deleted nodes. Either index array may be empty or omitted.
+An extension that supports moving link endpoints can return
+`graphLinkEndEdits: true` alongside `graph` in the command result. CED then
+offers draggable handles on selected links and sends `moveLinkEnd` with a
+zero-based link index, the endpoint (`from` or `to`), and its new anchor.
 Protocol 2 supports `editNode` and `removeNodes`. Protocol 1 supports bounded
 placement and the original `moveNode`, `addNode` and `addLink` edits. The extension applies document changes through `documents/applyEdits` with
 that revision as `expectedVersion`. CED requests a new graph after the buffer
@@ -126,6 +131,7 @@ revision changes.
 ## Native tab contributions
 
 The host advertises `host.tabProtocol: 1` in `ced/initialize`. A manifest can declare up to four tabs under `contributes.tabs`. Each has an extension-owned `id`, a `title` of up to 80 UTF-8 bytes, a `panel` of `"sidebar"` or `"terminal"`, and a `command` declared by the same extension. Each tab uses a different command with its normal `onCommand` activation and conditions.
+Sidebar tabs can set `icon` to `"layers"` or `"package"`. The default is `"package"`.
 
 Selecting a tab lazily activates its command in a trusted workspace. The host sends ordinary `commands/invoke` requests with a single element in `arguments`, such as `[{"tabId":"example.tools.panel","action":"open","value":""}]`. Button clicks supply the action ID and an empty value. Submitting the optional input supplies its action ID and up to 8192 UTF-8 bytes of user input. Running the command directly still passes `null` arguments, and a successful result selects the contributed tab. Tab events receive an empty document context.
 
@@ -159,6 +165,23 @@ When `host.tabWidgets` is at least `1`, a model can also set `selectors` and `ch
 - With `host.tabWidgets` at least `8`, a tab without `chat` can provide `groups: [{label, create, items: [{id, label, delete}]}]`. Each group shows its label, square rows with a delete button each, and a New Session button at the end. Clicking a row dispatches its `id`, and the buttons dispatch the `delete` and `create` action IDs, all with empty values. A model supports at most 32 groups and 32 items total. Group labels are limited to 1,024 bytes and item labels to 256 bytes.
 - With `host.tabWidgets` at least `9`, a model can include up to three selectors. Composer selectors appear from left to right in model order. A chat can provide `approval: {title, actions: [{id, label}]}` to present a request above the composer. The title is limited to 320 bytes and the request can contain 1 to 13 actions with labels up to 128 bytes. Clicking an action dispatches its ID with an empty value.
 - With `host.tabWidgets` at least `10`, a group item can include `busy: true` to show a native CUI spinner next to its title. The row still accepts clicks. Use the model’s `refresh` flag to keep the state current.
+
+- With `host.tabWidgets` at least `11`, a non-chat tab can provide `solutions`,
+  an array of up to 32 unique `.asln` filenames from `~/.ced/solutions`. Each
+  entry is a basename of up to 255 UTF-8 bytes. Clicking a row opens that
+  document with the contributing extension's renderer. CED checks workspace
+  trust, the document-read grant, the registered renderer and the path within
+  the profile before granting access to the opened document.
+
+- With `host.tabWidgets` at least `12`, a model with `solutions` can set
+  `createSolution` to an action ID. CED displays an icon-only **New solution**
+  button for extensions with the document-edit grant. An extension can return
+  the normal `input` form in response. The button is disabled while that form
+  is open, and the draft is retained if a submission returns the same form.
+
+- With `host.tabWidgets` at least `13`, a model with `solutions` can set
+  `refreshSolution` to an action ID for an icon-only refresh button. The add
+  and refresh buttons sit at the right side of the solutions toolbar.
 
 ## JVM language-server contributions
 

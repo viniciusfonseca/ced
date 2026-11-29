@@ -23,7 +23,7 @@ typedef struct {
 typedef struct {
     char id[257], title[81];
     size_t command;
-    bool terminal;
+    bool terminal, layers_icon;
 } CedExtensionTab;
 typedef struct {
     char extension[18], title[81];

@@ -1306,7 +1306,7 @@ static void sidebar(cui_ctx *ui, Editor *e) {
         if (old != e->panel && e->panel == 2) refresh_git(e);
         bool flush_panel = e->panel == 0 || e->panel == 2;
 #ifdef CED_ENABLE_EXTENSIONS
-        flush_panel = flush_panel && !*e->sidebar_tab;
+        if (*e->sidebar_tab) flush_panel = ced_extension_tab_has_solutions(e->extensions, e->sidebar_tab);
 #endif
         float inset = flush_panel ? 0 : 10;
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = inset, .gap = inset) {
@@ -1804,7 +1804,10 @@ static bool extension_commit(void *user, CedDocument *document, uint64_t version
     snprintf(error, CED_ERROR, "Unavailable"); return false;
 }
 static void extension_message(void *user, const char *message) { notify(user, message); }
-static void extension_open_log(void *user, const char *path) { open_document(user, path, 0, 0); }
+static const CedDocument *extension_open_document(void *user, const char *path) {
+    Editor *e = user;
+    return open_document(e, path, 0, 0) ? &e->docs[e->selected].file : NULL;
+}
 #endif
 
 static const struct { const char *id, *title, *category, *shortcut; } builtin_commands[] = {
@@ -2210,7 +2213,7 @@ static int ced_main(int argc, char **argv) {
     const char *home = getenv("HOME"); char profile[CED_PATH];
     if (!disable_extensions && home && ced_join(profile, sizeof profile, home, ".ced"))
         e.extensions = ced_extensions_create(&e.commands,
-            (CedExtensionHost){&e, editor_context, extension_document, extension_commit, extension_message, extension_open_log}, profile, e.workspace.root);
+            (CedExtensionHost){&e, editor_context, extension_document, extension_commit, extension_message, extension_open_document}, profile, e.workspace.root);
 #else
     (void)disable_extensions;
 #endif

@@ -9,6 +9,7 @@ const CedExtensionTab *ced_extension_tab_find(CedExtensions *manager, const char
     CedExtensionInstance **owner, size_t *index);
 bool ced_extension_tab_buttons(cui_ctx *ui, CedExtensions *manager, bool terminal, char *selected);
 bool ced_extension_has_tabs(const CedExtensions *manager, bool terminal);
+bool ced_extension_tab_has_solutions(CedExtensions *manager, const char *selected);
 void ced_extension_tab_body(cui_ctx *ui, CedExtensions *manager, const char *selected);
 void ced_extensions_ui(cui_ctx *ui, CedExtensions *manager);
 typedef struct {

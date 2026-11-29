@@ -181,11 +181,13 @@ static void test_resize(cui_ctx *ui, CedExtensionGraphView *view, const CedExten
                         float x, float y, float dx, float dy, int left, int top, int width, int height) {
     move(ui, x, y);
     assert(!frame(ui, view, preview, true));
-    assert(ui->cursor == CUI_CURSOR_RESIZE_EW);
+    cui_cursor cursor = (dx < 0) == (dy < 0) ? CUI_CURSOR_RESIZE_NWSE : CUI_CURSOR_RESIZE_NESW;
+    assert(ui->cursor == cursor);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
     assert(!frame(ui, view, preview, true));
     move(ui, x + dx, y + dy);
     assert(!frame(ui, view, preview, true));
+    assert(ui->cursor == cursor);
     assert(view->drag_x == left && view->drag_y == top && view->drag_w == width && view->drag_h == height);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     cJSON *edit = frame(ui, view, preview, true);
@@ -194,6 +196,61 @@ static void test_resize(cui_ctx *ui, CedExtensionGraphView *view, const CedExten
     assert(cJSON_GetObjectItemCaseSensitive(edit, "y")->valueint == top);
     assert(cJSON_GetObjectItemCaseSensitive(edit, "width")->valueint == width);
     assert(cJSON_GetObjectItemCaseSensitive(edit, "height")->valueint == height);
+    cJSON_Delete(edit);
+}
+
+static cJSON *drag_between(cui_ctx *ui, CedExtensionGraphView *view, const CedExtensionPreview *preview,
+                           float x, float y, float end_x, float end_y) {
+    move(ui, x, y);
+    assert(!frame(ui, view, preview, true));
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    assert(!frame(ui, view, preview, true));
+    move(ui, end_x, end_y);
+    assert(!frame(ui, view, preview, true));
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    return frame(ui, view, preview, true);
+}
+
+static void assert_anchor(cJSON *anchor, int node, const char *side, double offset) {
+    assert(cJSON_GetObjectItemCaseSensitive(anchor, "node")->valueint == node);
+    assert(!strcmp(ced_ext_json_string(anchor, "side"), side));
+    assert(fabs(cJSON_GetObjectItemCaseSensitive(anchor, "offset")->valuedouble - offset) < 1e-6);
+}
+
+static void test_link_ends(cui_ctx *ui, CedExtensionGraphView *view, CedExtensionPreview *preview) {
+    CedExtensionGraph *graph = preview->graph;
+    assert(!click_at(ui, view, preview, point(ui, 360, 227.5f)));
+    assert(view->selected_links[0]);
+    assert(!drag_between(ui, view, preview, 220, 170, 400, 400));
+    assert(view->selected_links[0]);
+
+    cJSON *edit = drag_between(ui, view, preview, 220, 170, 155, 143);
+    assert(edit && !strcmp(ced_ext_json_string(edit, "type"), "moveLinkEnd"));
+    assert(cJSON_GetObjectItemCaseSensitive(edit, "linkIndex")->valueint == 0);
+    assert(!strcmp(ced_ext_json_string(edit, "end"), "from"));
+    assert_anchor(cJSON_GetObjectItemCaseSensitive(edit, "anchor"), 0, "top", .5);
+    cJSON_Delete(edit);
+
+    edit = drag_between(ui, view, preview, 500, 285, 130, 200);
+    assert(edit && !strcmp(ced_ext_json_string(edit, "type"), "moveLinkEnd"));
+    assert(!strcmp(ced_ext_json_string(edit, "end"), "to"));
+    assert_anchor(cJSON_GetObjectItemCaseSensitive(edit, "anchor"), 0, "bottom", .25);
+    cJSON_Delete(edit);
+
+    CedGraphAnchor old = graph->links[0].to;
+    graph->links[0].to = view->endpoint_drop;
+    view->endpoint_pending = true;
+    preview->serial++;
+    assert(!frame(ui, view, preview, true));
+    assert(view->selected_links[0] && !view->endpoint_pending);
+    graph->links[0].to = old;
+
+    assert(!click_at(ui, view, preview, point(ui, 400, 400)));
+    edit = drag_between(ui, view, preview, 155, 143, 575, 323);
+    assert(edit && !strcmp(ced_ext_json_string(edit, "type"), "addLink"));
+    cJSON *link = cJSON_GetObjectItemCaseSensitive(edit, "link");
+    assert_anchor(cJSON_GetObjectItemCaseSensitive(link, "from"), 0, "top", .5);
+    assert_anchor(cJSON_GetObjectItemCaseSensitive(link, "to"), 1, "bottom", .5);
     cJSON_Delete(edit);
 }
 
@@ -247,6 +304,7 @@ int main(void) {
     assert(!ced_extension_graph_decode(body, error));
     cJSON_Delete(body);
 
+    graph->link_end_edits = true;
     CedExtensionPreview preview = {.key = 1, .graph = graph};
     CedExtensionGraphView view = {0};
     cui_sw_renderer *sw = cui_sw_create();
@@ -320,6 +378,7 @@ int main(void) {
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     assert(!frame(ui, &view, &preview, true));
 
+    test_link_ends(ui, &view, &preview);
     test_menu(ui, &view, &preview);
     test_scroll(ui, &view, &preview);
     test_resize(ui, &view, &preview, 100, 140, -30, -20, 70, 120, 150, 80);
@@ -352,5 +411,5 @@ int main(void) {
     cui_destroy(ui);
     cui_sw_destroy(sw);
     free(graph);
-    puts("OK: native graph scroll, resize, selection and removal");
+    puts("OK: native graph scroll, resize, link endpoints, selection and removal");
 }

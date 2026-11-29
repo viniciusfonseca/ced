@@ -55,10 +55,16 @@ int main(int argc, char **argv) {
     assert(cJSON_AddStringToObject(tab, "title", "Tools"));
     assert(cJSON_AddStringToObject(tab, "panel", "sidebar"));
     assert(cJSON_AddStringToObject(tab, "command", command));
+    assert(cJSON_AddStringToObject(tab, "icon", "layers"));
     text = cJSON_PrintUnformatted(json); assert(text);
     assert(ced_extension_manifest_parse(text, strlen(text), &manifest, error));
-    assert(manifest.tab_count == 1 && !manifest.tabs[0].terminal);
+    assert(manifest.tab_count == 1 && !manifest.tabs[0].terminal && manifest.tabs[0].layers_icon);
     ced_extension_manifest_free(&manifest); cJSON_free(text);
+    assert(cJSON_ReplaceItemInObjectCaseSensitive(tab, "icon", cJSON_CreateString("invalid")));
+    text = cJSON_PrintUnformatted(json); assert(text);
+    assert(!ced_extension_manifest_parse(text, strlen(text), &manifest, error));
+    cJSON_free(text);
+    cJSON_DeleteItemFromObjectCaseSensitive(tab, "icon");
     assert(cJSON_ReplaceItemInObjectCaseSensitive(tab, "panel", cJSON_CreateString("invalid")));
     text = cJSON_PrintUnformatted(json); assert(text);
     assert(!ced_extension_manifest_parse(text, strlen(text), &manifest, error));

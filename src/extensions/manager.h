@@ -17,7 +17,7 @@ typedef struct {
     bool (*commit)(void *user, CedDocument *document, uint64_t version,
                    const CedEditTransaction *transaction, char *error);
     void (*message)(void *user, const char *message);
-    void (*open_log)(void *user, const char *path);
+    const CedDocument *(*open_document)(void *user, const char *path);
 } CedExtensionHost;
 
 #define CED_EXTENSION_TAB_CHOICES 256
@@ -108,6 +108,7 @@ void ced_extensions_document_closed(CedExtensions *manager, uint64_t document_id
 void ced_extensions_violation(CedExtensionInstance *instance, const char *reason);
 const CedExtensionRecord *ced_extensions_language_provider(const CedExtensions *manager, unsigned language);
 const char *ced_extensions_status(const CedExtensionInstance *instance);
+bool ced_extensions_open_solution(CedExtensionInstance *instance, const char *name);
 bool ced_extensions_tab_action(CedExtensionInstance *instance, size_t tab, const char *action, const char *value);
 const CedExtensionRenderer *ced_extensions_renderer(CedExtensions *manager, const char *path,
                                                     CedExtensionInstance **owner);

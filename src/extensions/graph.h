@@ -21,6 +21,7 @@ typedef struct { int node, side; double offset; } CedGraphAnchor;
 typedef struct { CedGraphAnchor from, to; int style, direction; } CedGraphLink;
 typedef struct {
     int node_count, link_count;
+    bool link_end_edits;
     CedGraphNode nodes[CED_GRAPH_MAX_NODES];
     CedGraphLink links[CED_GRAPH_MAX_LINKS];
 } CedExtensionGraph;

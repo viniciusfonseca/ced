@@ -1,4 +1,5 @@
 #include "manager.h"
+#include "files.h"
 #include "lsp.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -193,7 +194,7 @@ static void initialize(CedExtensionInstance *i) {
     cJSON *p = cJSON_CreateObject(), *host = cJSON_AddObjectToObject(p, "host");
     cJSON_AddStringToObject(host, "name", "CED"); cJSON_AddStringToObject(host, "version", CED_EXTENSION_APP_VERSION);
     cJSON_AddNumberToObject(host, "tabProtocol", 1);
-    cJSON_AddNumberToObject(host, "tabWidgets", 10);
+    cJSON_AddNumberToObject(host, "tabWidgets", 13);
     cJSON_AddNumberToObject(host, "documentRenderProtocol", 1);
     cJSON_AddNumberToObject(host, "documentGraphProtocol", 3);
     cJSON_AddBoolToObject(host, "documentRenderEdits", true);
@@ -402,6 +403,7 @@ static void receive_preview(CedExtensionInstance *i, const cJSON *result) {
         if (decoded) {
             ced_extension_image_free(&p->image);
             free(p->graph);
+            decoded->link_end_edits = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result, "graphLinkEndEdits"));
             p->graph = decoded;
             p->graph_version = p->version;
             p->serial = ++m->next_image;
@@ -577,8 +579,44 @@ static bool valid_tab_groups(const cJSON *groups) {
     return true;
 }
 
+static bool solution_name(const char *name) {
+    if (!tab_text(name, 255, false) || strpbrk(name, "/\\:")) return false;
+    const char *suffix = strrchr(name, '.');
+    return suffix && !strcasecmp(suffix, ".asln");
+}
+
+bool ced_extensions_open_solution(CedExtensionInstance *i, const char *name) {
+    CedExtensions *m = i->manager;
+    if (!m->trusted || !(i->record.granted & CED_EXT_READ) || !m->host.open_document || !solution_name(name)) return false;
+    CedExtensionInstance *owner;
+    if (!ced_extensions_renderer(m, name, &owner) || owner != i) return false;
+
+    char profile[CED_PATH], directory[CED_PATH], resolved[CED_PATH], path[CED_PATH];
+    struct stat info;
+    if (!realpath(m->profile, profile) || !ced_join(directory, sizeof directory, profile, "solutions") ||
+        !realpath(directory, resolved) || !ced_ext_path_equal(directory, resolved) ||
+        !ced_join(path, sizeof path, directory, name) || lstat(path, &info) || !S_ISREG(info.st_mode) ||
+        !realpath(path, resolved) || !ced_ext_path_equal(path, resolved)) {
+        report(m, "Solution file is no longer available in ~/.ced/solutions.");
+        return false;
+    }
+    const CedDocument *document = m->host.open_document(m->host.user, path);
+    return document && ced_ext_path_equal(document->path, path) && ced_extensions_grant_document(i, document->id, true);
+}
+
+static bool valid_tab_solutions(const cJSON *solutions) {
+    if (!cJSON_IsArray(solutions) || cJSON_GetArraySize(solutions) > 32) return false;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, solutions) {
+        if (!cJSON_IsString(item) || !solution_name(item->valuestring)) return false;
+        for (const cJSON *before = solutions->child; before != item; before = before->next)
+            if (!strcmp(before->valuestring, item->valuestring)) return false;
+    }
+    return true;
+}
+
 static bool valid_tab_model(const cJSON *model) {
-    static const char *const fields[] = {"heading", "text", "actions", "input", "refresh", "selectors", "chat", "groups", NULL};
+    static const char *const fields[] = {"heading", "text", "actions", "input", "refresh", "selectors", "chat", "groups", "solutions", "createSolution", "refreshSolution", NULL};
     static const char *const input_fields[] = {"id", "label", "placeholder", "disabled", "stop", NULL};
     char error[CED_ERROR];
     if (!ced_ext_json_fields(model, fields, error)) return false;
@@ -588,11 +626,17 @@ static bool valid_tab_model(const cJSON *model) {
     const cJSON *selectors = cJSON_GetObjectItemCaseSensitive(model, "selectors");
     const cJSON *chat = cJSON_GetObjectItemCaseSensitive(model, "chat");
     const cJSON *groups = cJSON_GetObjectItemCaseSensitive(model, "groups");
+    const cJSON *solutions = cJSON_GetObjectItemCaseSensitive(model, "solutions");
+    const cJSON *create = cJSON_GetObjectItemCaseSensitive(model, "createSolution");
+    const cJSON *refresh_solutions = cJSON_GetObjectItemCaseSensitive(model, "refreshSolution");
     if (!tab_text(ced_ext_json_string(model, "heading"), 256, false) ||
         !tab_text(ced_ext_json_string(model, "text"), 24000, true) ||
         !valid_tab_choices(actions, 32, 256) || (refresh && !cJSON_IsBool(refresh)) ||
         (selectors && !valid_tab_selectors(selectors)) || (chat && !valid_tab_chat(chat)) ||
-        (groups && (chat || !valid_tab_groups(groups)))) return false;
+        (groups && (chat || !valid_tab_groups(groups))) ||
+        (solutions && (chat || !valid_tab_solutions(solutions))) ||
+        (create && (!solutions || !tab_action_id(ced_ext_json_string(model, "createSolution")))) ||
+        (refresh_solutions && (!solutions || !tab_action_id(ced_ext_json_string(model, "refreshSolution"))))) return false;
     const cJSON *action;
     cJSON_ArrayForEach(action, actions)
         if (!strcmp(ced_ext_json_string(action, "id"), "refresh")) return false;
@@ -628,7 +672,9 @@ static void receive_tab(CedExtensionInstance *i, cJSON *result) {
         const char *new_input = ced_ext_json_string(new_composer, "id");
         state->chat_animate = old_input && new_input && !strcmp(old_input, new_input) &&
             (submitted || ced_ext_json_string(old_composer, "stop") || ced_ext_json_string(new_composer, "stop"));
-        if (submitted || (old_input && (!new_input || strcmp(old_input, new_input)))) *state->input = 0;
+        bool keep_solution_draft = cJSON_GetObjectItemCaseSensitive(model, "createSolution") &&
+            old_input && new_input && !strcmp(old_input, new_input);
+        if ((submitted && !keep_solution_draft) || (old_input && (!new_input || strcmp(old_input, new_input)))) *state->input = 0;
         if (!cJSON_GetObjectItemCaseSensitive(model, "chat") ||
             (old_input && new_input && strcmp(old_input, new_input))) state->chat_open = false;
         cJSON_Delete(state->model);

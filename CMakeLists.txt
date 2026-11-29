@@ -15,8 +15,9 @@ foreach(dependency_file IN ITEMS
 endforeach()
 set(CUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(CED_CUI_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CUI")
-add_subdirectory(third_party/CUI EXCLUDE_FROM_ALL)
+include(cmake/CuiDiagonalCursors.cmake)
+ced_prepare_cui("${CMAKE_CURRENT_SOURCE_DIR}/third_party/CUI" CED_CUI_SOURCE_DIR)
+add_subdirectory("${CED_CUI_SOURCE_DIR}" third_party/CUI EXCLUDE_FROM_ALL)
 # Keep the pinned toolkit unchanged and extend its syntax highlighting.
 set_property(SOURCE "${CED_CUI_SOURCE_DIR}/src/cui_code.c" TARGET_DIRECTORY cui
     APPEND PROPERTY COMPILE_DEFINITIONS
