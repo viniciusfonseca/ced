@@ -23,9 +23,21 @@ void ced_extension_preview_view_clear(cui_ctx *ui, CedExtensionPreviewView *view
     *view = (CedExtensionPreviewView){0};
 }
 
+void ced_extension_kept_diagram_body(cui_ctx *ui, CedExtensionPreviewView *view, const CedExtensionPreview *preview) {
+    if (view->document != preview->document) ced_extension_preview_view_clear(ui, view);
+    view->document = preview->document;
+    view->serial = preview->serial;
+    cJSON_Delete(ced_extension_graph_body(ui, &view->graph, preview, false, true));
+}
+
 void ced_extension_preview_body(cui_ctx *ui, CedExtensionPreviewView *view, CedExtensionInstance *instance,
                                 const CedExtensionRenderer *renderer, const CedDocument *document) {
     const CedExtensionPreview *preview = ced_extensions_preview(instance, renderer, document);
+    const CedExtensionPreview *kept = ced_extensions_kept_diagram(instance->manager, document);
+    if (!preview->graph && !*preview->error && kept) {
+        ced_extension_kept_diagram_body(ui, view, kept);
+        return;
+    }
     if (view->document != document->id) ced_extension_preview_view_clear(ui, view);
     if (preview->serial != view->serial) {
         if (view->texture) cui_image_destroy(ui, view->texture);
@@ -46,6 +58,8 @@ void ced_extension_preview_body(cui_ctx *ui, CedExtensionPreviewView *view, CedE
         bool editable = (instance->record.granted & CED_EXT_EDIT) != 0;
         bool busy = *instance->pending || preview->graph_version != document->version;
         cJSON *edit = ced_extension_graph_body(ui, &view->graph, preview, editable, busy);
+        if (view->graph.directory_node >= 0)
+            ced_extensions_open_graph_directory(instance, document, view->graph.directory_node);
         if (edit) {
             const char *type = ced_ext_json_string(edit, "type");
             if (ced_extensions_graph_edit(instance, renderer, document, edit) && type) {

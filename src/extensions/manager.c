@@ -1,6 +1,8 @@
 #include "manager.h"
 #include "files.h"
+#include "file_operations.h"
 #include "lsp.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +65,34 @@ void ced_extensions_preview_clear(CedExtensions *m) {
     ced_extension_image_free(&m->preview.image);
     free(m->preview.graph);
     m->preview = (CedExtensionPreview){0};
+}
+
+static void clear_kept_diagram(CedExtensions *m) {
+    free(m->kept_diagram.graph);
+    m->kept_diagram = (CedExtensionPreview){0};
+    m->kept_grant_pending = false;
+}
+
+void ced_extensions_keep_diagram(CedExtensions *m, const CedDocument *document) {
+    if (!m) return;
+    const CedExtensionPreview *p = &m->preview;
+    if (p->document != document->id || p->graph_version != document->version ||
+        !p->graph || !p->owner || !ced_extensions_authorized(p->owner, document)) return;
+    CedExtensionGraph *copy = malloc(sizeof *copy);
+    if (!copy) return;
+    *copy = *p->graph;
+    clear_kept_diagram(m);
+    m->kept_diagram = (CedExtensionPreview){.document = p->document, .key = p->key,
+        .serial = p->serial, .graph_version = p->graph_version, .graph = copy};
+    snprintf(m->kept_provider, sizeof m->kept_provider, "%s", p->owner->record.manifest.id);
+    snprintf(m->kept_hash, sizeof m->kept_hash, "%s", p->owner->record.hash);
+    snprintf(m->kept_path, sizeof m->kept_path, "%s", document->path);
+}
+
+const CedExtensionPreview *ced_extensions_kept_diagram(const CedExtensions *m, const CedDocument *document) {
+    if (!m || m->kept_diagram.document != document->id ||
+        m->kept_diagram.graph_version != document->version || strcmp(m->kept_path, document->path)) return NULL;
+    return m->kept_diagram.graph ? &m->kept_diagram : NULL;
 }
 
 /* Keep the last native graph visible while the active document is refreshed. */
@@ -140,6 +170,8 @@ unsigned ced_extensions_document_access(const CedExtensions *m, const CedDocumen
 
 void ced_extensions_document_changed(CedExtensions *m, const CedDocument *document, unsigned previous_access) {
     if (!m) return;
+    if (m->kept_diagram.document == document->id && strcmp(m->kept_path, document->path))
+        clear_kept_diagram(m);
     CedExtensionPreview *preview = &m->preview;
     if (preview->document == document->id)
         invalidate_preview(m, preview->graph_version != document->version &&
@@ -152,6 +184,7 @@ void ced_extensions_document_changed(CedExtensions *m, const CedDocument *docume
 void ced_extensions_document_closed(CedExtensions *m, uint64_t id) {
     if (!m) return;
     if (m->preview.document == id) ced_extensions_preview_clear(m);
+    if (m->kept_diagram.document == id) clear_kept_diagram(m);
     for (size_t n = 0; n < m->count; n++) {
         CedExtensionInstance *i = &m->instances[n];
         if (i->invocation_document == id) ced_extensions_stop(i, "restart");
@@ -197,6 +230,8 @@ static void initialize(CedExtensionInstance *i) {
     cJSON_AddNumberToObject(host, "tabWidgets", 13);
     cJSON_AddNumberToObject(host, "documentRenderProtocol", 1);
     cJSON_AddNumberToObject(host, "documentGraphProtocol", 3);
+    cJSON_AddBoolToObject(host, "documentGraphNodeDetails", true);
+    cJSON_AddBoolToObject(host, "documentGraphMonitorIcon", true);
     cJSON_AddBoolToObject(host, "documentRenderEdits", true);
     cJSON_AddBoolToObject(host, "workspaceChanges", true);
     cJSON *extension = cJSON_AddObjectToObject(p, "extension");
@@ -403,10 +438,12 @@ static void receive_preview(CedExtensionInstance *i, const cJSON *result) {
         if (decoded) {
             ced_extension_image_free(&p->image);
             free(p->graph);
+            decoded->node_details = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result, "graphNodeDetails"));
             decoded->link_end_edits = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result, "graphLinkEndEdits"));
             p->graph = decoded;
             p->graph_version = p->version;
             p->serial = ++m->next_image;
+            if (m->kept_diagram.document == p->document) clear_kept_diagram(m);
         }
         return;
     }
@@ -583,6 +620,40 @@ static bool solution_name(const char *name) {
     if (!tab_text(name, 255, false) || strpbrk(name, "/\\:")) return false;
     const char *suffix = strrchr(name, '.');
     return suffix && !strcasecmp(suffix, ".asln");
+}
+
+bool ced_extensions_open_graph_directory(CedExtensionInstance *i, const CedDocument *document, int node) {
+    CedExtensions *m = i->manager;
+    const CedExtensionPreview *p = &m->preview;
+    if (!m->host.open_folder || p->owner != i || p->document != document->id ||
+        !p->graph || p->graph_version != document->version || node < 0 || node >= p->graph->node_count ||
+        !ced_extensions_authorized(i, document)) return false;
+    const char *path = p->graph->directories[node];
+    if (!path[strspn(path, " \t")]) return false;
+
+    char expanded[CED_PATH], parent[CED_PATH], resolved[CED_PATH], error[CED_ERROR];
+    bool absolute = path[0] == '/';
+    bool home = path[0] == '~' && (!path[1] || path[1] == '/');
+#ifdef _WIN32
+    absolute |= (path[0] == '\\' && path[1] == '\\') ||
+        (isalpha((unsigned char)path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/'));
+    home |= path[0] == '~' && path[1] == '\\';
+#endif
+    if (home || !absolute) {
+        const char *base = home ? getenv("HOME") :
+            (ced_parent_path(document->path, parent, sizeof parent) ? parent : m->workspace);
+        const char *relative = home ? path + (path[1] ? 2 : 1) : path;
+        if (!base || !*base || !ced_join(expanded, sizeof expanded, base, relative)) {
+            report(m, "Could not resolve the node's local directory.");
+            return false;
+        }
+        path = expanded;
+    }
+    if (!ced_workspace_resolve(path, resolved, error)) {
+        report(m, error);
+        return false;
+    }
+    return m->host.open_folder(m->host.user, resolved);
 }
 
 bool ced_extensions_open_solution(CedExtensionInstance *i, const char *name) {
@@ -856,6 +927,10 @@ static void publish(CedExtensions *m) {
         i->manager = m; i->record = m->job.catalog.entries[n]; i->state = EXT_REGISTERED;
         memset(&m->job.catalog.entries[n], 0, sizeof i->record);
         if (!i->record.valid || !i->record.enabled) continue;
+        if (m->kept_grant_pending && m->trusted &&
+            !strcmp(i->record.manifest.id, m->kept_provider) && !strcmp(i->record.hash, m->kept_hash) &&
+            ced_extensions_grant_document(i, m->kept_diagram.document, true))
+            m->kept_grant_pending = false;
         for (size_t c = 0; c < i->record.manifest.command_count; c++) {
             CedExtensionCommand *command = &i->record.manifest.commands[c]; char error[CED_ERROR] = {0};
             if (!ced_commands_add(m->commands, command->id, command->title, command->category, NULL,
@@ -946,8 +1021,10 @@ const CedExtensionRecord *ced_extensions_language_provider(const CedExtensions *
     return provider;
 }
 
-void ced_extensions_workspace(CedExtensions *m, const char *workspace) {
+void ced_extensions_workspace(CedExtensions *m, const char *workspace, uint64_t keep_diagram) {
     if (!m) return;
+    if (!keep_diagram || keep_diagram != m->kept_diagram.document) clear_kept_diagram(m);
+    else m->kept_grant_pending = true;
     for (size_t n = 0; n < m->count; n++) {
         CedExtensionInstance *i = &m->instances[n];
         i->grant_count = 0;
@@ -969,7 +1046,7 @@ CedExtensions *ced_extensions_create(CedCommands *commands, CedExtensionHost hos
     m->job.owner = m;
     pthread_mutex_init(&m->job.mutex, NULL);
     snprintf(m->profile, sizeof m->profile, "%s", profile);
-    ced_extensions_workspace(m, workspace);
+    ced_extensions_workspace(m, workspace, 0);
     return m;
 }
 
@@ -982,6 +1059,7 @@ const char *ced_extensions_status(const CedExtensionInstance *i) {
 
 void ced_extensions_destroy(CedExtensions *m) {
     if (!m) return;
+    clear_kept_diagram(m);
     for (size_t n = 0; n < m->count; n++) ced_extensions_stop(&m->instances[n], "shutdown");
     for (size_t n = 0; n < m->count; n++) {
         CedExtensionInstance *i = &m->instances[n];

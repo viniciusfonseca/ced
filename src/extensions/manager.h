@@ -18,6 +18,7 @@ typedef struct {
                    const CedEditTransaction *transaction, char *error);
     void (*message)(void *user, const char *message);
     const CedDocument *(*open_document)(void *user, const char *path);
+    bool (*open_folder)(void *user, const char *path);
 } CedExtensionHost;
 
 #define CED_EXTENSION_TAB_CHOICES 256
@@ -88,7 +89,9 @@ typedef struct CedExtensions {
     char profile[CED_PATH], workspace[CED_PATH], workspace_id[96], error[CED_ERROR];
     char reveal_tab[257];
     uint64_t generation, next_request, next_session, next_preview, next_image;
-    CedExtensionPreview preview;
+    CedExtensionPreview preview, kept_diagram;
+    char kept_provider[65], kept_hash[65], kept_path[CED_PATH];
+    bool kept_grant_pending;
     bool trusted, reload, review_open, manage_open, trust_open;
     CedExtensionRecord review;
     CedExtensionJob job;
@@ -96,7 +99,9 @@ typedef struct CedExtensions {
 
 /* workspace is the canonical root already resolved by CedWorkspace. */
 CedExtensions *ced_extensions_create(CedCommands *commands, CedExtensionHost host, const char *profile, const char *workspace);
-void ced_extensions_workspace(CedExtensions *manager, const char *workspace);
+void ced_extensions_workspace(CedExtensions *manager, const char *workspace, uint64_t keep_diagram);
+void ced_extensions_keep_diagram(CedExtensions *manager, const CedDocument *document);
+const CedExtensionPreview *ced_extensions_kept_diagram(const CedExtensions *manager, const CedDocument *document);
 void ced_extensions_tick(CedExtensions *manager);
 void ced_extensions_destroy(CedExtensions *manager);
 bool ced_extensions_job(CedExtensions *manager, CedExtensionJobKind kind, const char *argument);
@@ -108,6 +113,7 @@ void ced_extensions_document_closed(CedExtensions *manager, uint64_t document_id
 void ced_extensions_violation(CedExtensionInstance *instance, const char *reason);
 const CedExtensionRecord *ced_extensions_language_provider(const CedExtensions *manager, unsigned language);
 const char *ced_extensions_status(const CedExtensionInstance *instance);
+bool ced_extensions_open_graph_directory(CedExtensionInstance *instance, const CedDocument *document, int node);
 bool ced_extensions_open_solution(CedExtensionInstance *instance, const char *name);
 bool ced_extensions_tab_action(CedExtensionInstance *instance, size_t tab, const char *action, const char *value);
 const CedExtensionRenderer *ced_extensions_renderer(CedExtensions *manager, const char *path,

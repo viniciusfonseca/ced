@@ -42,7 +42,7 @@ int main(int argc,char **argv) {
         fprintf(f,"{\"manifestVersion\":1,\"id\":\"fixture.%s\",\"name\":\"Fixture\",\"version\":\"1.0.0\",\"ced\":{\"minVersion\":\"0.2.0\",\"apiMajor\":1},\"kind\":\"executable\",\"entrypoints\":{\"%s\":\"%s\"},\"activationEvents\":[\"onCommand:fixture.%s.run\"],\"capabilities\":[],\"untrustedWorkspaces\":false,\"contributes\":{\"commands\":[{\"id\":\"fixture.%s.run\",\"title\":\"Run\"}]}}",modes[n],ced_extension_platform(),entrypoint,modes[n],modes[n]); assert(!fclose(f));
         CedExtensionRecord approved={0}; assert(ced_extension_inspect(package,&approved,error));
         assert(ced_extension_install(profile,&approved,error)); assert(ced_extension_set_trusted(profile,root,true,error));
-        CedExtensions *m=ced_extensions_create(&commands,(CedExtensionHost){NULL,context,document,NULL,message,NULL},profile,root); assert(m); settle(m);
+        CedExtensions *m=ced_extensions_create(&commands,(CedExtensionHost){NULL,context,document,NULL,message,NULL,NULL},profile,root); assert(m); settle(m);
         char command[256]; snprintf(command,sizeof command,"fixture.%s.run",modes[n]); CedCommandContext ctx=context(NULL);
         assert(ced_commands_execute(&commands,command,&ctx,error));
         double start=ced_ext_now(),deadline=start+6;

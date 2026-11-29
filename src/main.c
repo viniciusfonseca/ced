@@ -88,6 +88,7 @@ typedef struct {
     pthread_t thread;
     pthread_mutex_t mutex;
     bool running, done, ok, initial, superseded;
+    int keep_tab;
     char path[CED_PATH], error[CED_ERROR];
     CedWorkspace workspace;
     CedGit git;
@@ -558,9 +559,10 @@ static void recovery_path(Editor *e) {
     snprintf(e->recovery, sizeof e->recovery, "%s/recovery-%016llx", dir, (unsigned long long)hash);
 }
 
-static bool write_recovery(Editor *e) {
+static bool write_recovery(Editor *e, int keep_tab) {
     bool dirty = false;
-    for (int i = 0; i < e->count; i++) dirty |= ced_document_dirty(&e->docs[i].file);
+    for (int i = 0; i < e->count; i++)
+        if (e->docs[i].id != keep_tab) dirty |= ced_document_dirty(&e->docs[i].file);
     if (!dirty) { if (*e->recovery) unlink(e->recovery); return true; }
     if (!e->recovery[0]) return false;
     char temp[CED_PATH];
@@ -573,7 +575,7 @@ static bool write_recovery(Editor *e) {
     bool ok = fwrite("CED1", 1, 4, f) == 4;
     for (int i = 0; i < e->count && ok; i++) {
         CedDocument *d = &e->docs[i].file;
-        if (!ced_document_dirty(d)) continue;
+        if (e->docs[i].id == keep_tab || !ced_document_dirty(d)) continue;
         uint32_t header[] = {(uint32_t)strlen(d->path), (uint32_t)strlen(d->text), d->crlf};
         ok = fwrite(header, sizeof header, 1, f) == 1 &&
              fwrite(d->path, 1, header[0], f) == header[0] && fwrite(d->text, 1, header[1], f) == header[1];
@@ -593,7 +595,7 @@ static bool reload_editor(Editor *e, char *error) {
     }
     char root[CED_PATH];
     if (!ced_workspace_resolve(e->workspace.root, root, error)) return false;
-    if (!write_recovery(e)) {
+    if (!write_recovery(e, 0)) {
         snprintf(error, CED_ERROR, "Could not save recovery data. Save your files before reloading.");
         return false;
     }
@@ -636,6 +638,10 @@ static void restore_recovery(Editor *e) {
             char *text = calloc(CED_TEXT_CAP, 1);
             if (!text) break;
             if (fread(path, 1, header[0], f) != header[0] || fread(text, 1, header[1], f) != header[1]) { free(text); break; }
+            bool already_open = false;
+            for (int i = 0; path[0] && i < e->count; i++)
+                if (!strcmp(e->docs[i].file.path, path)) { already_open = true; break; }
+            if (already_open) { free(text); continue; }
             EditorTab *tab = new_tab(e);
             if (!tab) { free(text); break; }
             char error[CED_ERROR];
@@ -666,13 +672,14 @@ static void *workspace_load_worker(void *user) {
     return NULL;
 }
 
-static bool start_workspace_load(Editor *e, const char *path, bool initial) {
+static bool start_workspace_load(Editor *e, const char *path, bool initial, int keep_tab) {
     WorkspaceLoad *job = &e->workspace_load;
     if (job->running) { notify(e, "Wait for the folder to finish loading."); return false; }
     if (strlen(path) >= sizeof job->path) { notify(e, "Folder path is too long."); return false; }
     snprintf(job->path, sizeof job->path, "%s", path);
     job->done = job->superseded = false;
     job->initial = initial;
+    job->keep_tab = keep_tab;
     if (pthread_create(&job->thread, NULL, workspace_load_worker, job)) {
         notify(e, "Could not start loading the folder.");
         return false;
@@ -682,9 +689,9 @@ static bool start_workspace_load(Editor *e, const char *path, bool initial) {
     return true;
 }
 
-static bool open_folder(Editor *e, const char *path) {
+static bool open_folder(Editor *e, const char *path, int keep_tab) {
     if (e->git_sync.running) { notify(e, "Wait for the Git operation to finish."); return false; }
-    return !strcmp(path, e->workspace.root) || start_workspace_load(e, path, false);
+    return !strcmp(path, e->workspace.root) || start_workspace_load(e, path, false, keep_tab);
 }
 
 static void poll_workspace_load(cui_ctx *ui, Editor *e) {
@@ -706,21 +713,28 @@ static void poll_workspace_load(cui_ctx *ui, Editor *e) {
     }
     if (job->superseded || (!job->initial && !strcmp(e->workspace.root, job->workspace.root))) goto discard;
     if (!job->initial) {
-        if (!write_recovery(e)) {
+        if (!write_recovery(e, job->keep_tab)) {
             notify(e, "Recovery failed. Save your files before switching folders.");
             goto discard;
         }
 #ifdef CED_ENABLE_EXTENSIONS
-        ced_extensions_workspace(e->extensions, job->workspace.root);
+        for (int i = 0; job->keep_tab && i < e->count; i++) {
+            if (e->docs[i].id != job->keep_tab) continue;
+            ced_extensions_keep_diagram(e->extensions, &e->docs[i].file);
+            break;
+        }
+        ced_extensions_workspace(e->extensions, job->workspace.root, (uint64_t)job->keep_tab);
         if (!ced_extension_tab_find(e->extensions, e->sidebar_tab, NULL, NULL)) *e->sidebar_tab = 0;
 #endif
         reset_languages(e);
-        ced_assist_reset(&e->assist);
         ced_terminal_stop(e->terminal); e->terminal = NULL;
         e->terminal_view = (CedTerminalView){.autofocus = true};
         ced_search_cancel(&e->search);
-        while (e->count) remove_tab(e, e->count - 1);
-        e->diff = false;
+        close_tabs_except(e, job->keep_tab);
+        if (job->keep_tab) {
+            e->goto_line = 0;
+            e->goto_offset = -1;
+        }
         e->query[0] = 0;
         e->search.count = 0;
     }
@@ -738,6 +752,7 @@ static void poll_workspace_load(cui_ctx *ui, Editor *e) {
     }
     recovery_path(e);
     restore_recovery(e);
+    if (job->keep_tab && e->count && e->docs[0].id == job->keep_tab) e->selected = 0;
     if (!e->count) notify(e, "Folder opened.");
     if (!ced_recent_folder_record(e->workspace.root)) notify(e, "Could not save recent folders.");
     return;
@@ -751,7 +766,7 @@ static void choose_folder(Editor *e) {
     if (e->workspace_load.running) { notify(e, "Wait for the folder to finish loading."); return; }
     char path[CED_PATH];
     if (cui_app_file_dialog(e->app, &(cui_file_dialog_opts){.kind = CUI_FILE_FOLDER, .title = "Open Folder"}, path, sizeof path))
-        open_folder(e, path);
+        open_folder(e, path, 0);
 }
 
 static void open_folder_menu(cui_ctx *ui, Editor *e) {
@@ -792,7 +807,7 @@ static void open_folder_menu(cui_ctx *ui, Editor *e) {
         bool browse = ced_menu_item(ui, "Open Folder…", .icon = CUI_ICON_FOLDER_OPEN,
             .disabled = e->git_sync.running || e->workspace_load.running);
         cui_menu_end(ui);
-        if (recent) open_folder(e, recent);
+        if (recent) open_folder(e, recent, 0);
         else if (browse) dispatch(e, "ced.workspace.open");
     }
 }
@@ -1439,14 +1454,18 @@ static void editor_pane(cui_ctx *ui, Editor *e) {
             const CedExtensionRenderer *renderer = ced_extensions_renderer(e->extensions, tab->file.path, &provider);
             if (renderer && (e->goto_line > 0 || e->goto_offset >= 0)) tab->renderer_source = true;
             bool authorized = provider && ced_extensions_authorized(provider, &tab->file);
-            tab->extension_preview = authorized && !tab->renderer_source;
-            if (renderer) {
+            const CedExtensionPreview *kept = ced_extensions_kept_diagram(e->extensions, &tab->file);
+            tab->extension_preview = (authorized || kept) && !tab->renderer_source;
+            if (renderer || kept) {
                 markdown = tab->markdown_preview = false;
+                const char *title = renderer ? renderer->title : "Diagram";
                 cui_row(ui, .width = CUI_FILL, .justify = CUI_JUSTIFY_END) {
-                    if (cui_button(ui, tab->extension_preview ? "Source" : renderer->title,
+                    if (kept && !e->extensions->trusted && !e->extensions->reload && !e->extensions->job.running &&
+                        cui_button(ui, "Trust Workspace…", .size = CUI_SIZE_SM)) e->extensions->trust_open = true;
+                    if (cui_button(ui, tab->extension_preview ? "Source" : title,
                             .icon = tab->extension_preview ? CUI_ICON_CODE : CUI_ICON_EYE, .size = CUI_SIZE_SM)) {
-                        if (!e->extensions->trusted) e->extensions->trust_open = true;
-                        else if (!authorized) notify(e, "Allow the extension to read this document in Manage Extensions.");
+                        if (!kept && !e->extensions->trusted) e->extensions->trust_open = true;
+                        else if (!kept && !authorized) notify(e, "Allow the extension to read this document in Manage Extensions.");
                         else {
                             tab->renderer_source = tab->extension_preview;
                             tab->extension_preview = !tab->renderer_source;
@@ -1472,9 +1491,13 @@ static void editor_pane(cui_ctx *ui, Editor *e) {
                 preview_visible = true;
                 ced_assist_reset(&e->assist);
                 cui_push_id_int(ui, tab->id);
-                if (provider->record.granted & CED_EXT_EDIT)
-                    ced_editor_prime(ui, "source", tab->anchor, tab->cursor);
-                ced_extension_preview_body(ui, &e->extension_view, provider, renderer, &tab->file);
+                if (authorized) {
+                    if (provider->record.granted & CED_EXT_EDIT)
+                        ced_editor_prime(ui, "source", tab->anchor, tab->cursor);
+                    ced_extension_preview_body(ui, &e->extension_view, provider, renderer, &tab->file);
+                } else {
+                    ced_extension_kept_diagram_body(ui, &e->extension_view, kept);
+                }
                 cui_pop_id(ui);
             } else
 #endif
@@ -1804,6 +1827,15 @@ static bool extension_commit(void *user, CedDocument *document, uint64_t version
     snprintf(error, CED_ERROR, "Unavailable"); return false;
 }
 static void extension_message(void *user, const char *message) { notify(user, message); }
+static bool extension_open_folder(void *user, const char *path) {
+    Editor *e = user;
+    if (e->selected < 0 || e->selected >= e->count) return false;
+    EditorTab *tab = &e->docs[e->selected];
+    if (!strcmp(path, e->workspace.root)) return true;
+    if (!open_folder(e, path, tab->id)) return false;
+    ced_extensions_keep_diagram(e->extensions, &tab->file);
+    return true;
+}
 static const CedDocument *extension_open_document(void *user, const char *path) {
     Editor *e = user;
     return open_document(e, path, 0, 0) ? &e->docs[e->selected].file : NULL;
@@ -2213,7 +2245,9 @@ static int ced_main(int argc, char **argv) {
     const char *home = getenv("HOME"); char profile[CED_PATH];
     if (!disable_extensions && home && ced_join(profile, sizeof profile, home, ".ced"))
         e.extensions = ced_extensions_create(&e.commands,
-            (CedExtensionHost){&e, editor_context, extension_document, extension_commit, extension_message, extension_open_document}, profile, e.workspace.root);
+            (CedExtensionHost){.user = &e, .context = editor_context, .document = extension_document,
+                .commit = extension_commit, .message = extension_message, .open_document = extension_open_document,
+                .open_folder = extension_open_folder}, profile, e.workspace.root);
 #else
     (void)disable_extensions;
 #endif
@@ -2236,12 +2270,12 @@ static int ced_main(int argc, char **argv) {
 #elif defined(__APPLE__)
     void *window_monitor = ced_macos_window_events(e.app, drag_region);
 #endif
-    start_workspace_load(&e, e.workspace.root, true);
+    start_workspace_load(&e, e.workspace.root, true, 0);
     while (cui_app_frame(e.app)) frame(cui_app_ui(e.app), &e);
 #ifdef __APPLE__
     ced_macos_remove_window_events(window_monitor);
 #endif
-    if (!e.reloading && !write_recovery(&e)) {
+    if (!e.reloading && !write_recovery(&e, 0)) {
         fprintf(stderr, "Could not write recovery file: %s\n", e.recovery);
         /* Last-resort copies in the workspace, without replacing user files. */
         for (int i = 0; i < e.count; i++) {

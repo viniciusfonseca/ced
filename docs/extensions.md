@@ -107,6 +107,7 @@ and an `edit` object. The edit is one of these forms.
 {"type":"moveNode","node":0,"x":160,"y":180}
 {"type":"addNode","x":250,"y":340}
 {"type":"editNode","node":0,"label":"Review","width":170,"height":70}
+{"type":"editNode","node":0,"label":"Review","icon":"folder","localDirectoryPath":"../project"}
 {"type":"resizeNode","node":0,"x":140,"y":170,"width":190,"height":80}
 {"type":"removeElements","nodes":[0,2],"links":[1]}
 {"type":"removeNodes","nodes":[0,2]}
@@ -123,6 +124,20 @@ An extension that supports moving link endpoints can return
 `graphLinkEndEdits: true` alongside `graph` in the command result. CED then
 offers draggable handles on selected links and sends `moveLinkEnd` with a
 zero-based link index, the endpoint (`from` or `to`), and its new anchor.
+When the host advertises `host.documentGraphNodeDetails: true`, a renderer
+can return `graphNodeDetails: true` alongside `graph` and include optional
+`icon` and `localDirectoryPath` strings on nodes. Available icons are
+`box`, `folder`, `code`, `database`, `server`, `layers`, `terminal`, and
+`globe`. Hosts that advertise `host.documentGraphMonitorIcon: true` also
+support `monitor`. An omitted icon defaults to `box`. The node form sends
+`editNode` with the label, icon, and directory path. An empty directory
+path clears it. Resizing continues to use `resizeNode`.
+CED only opens a directory when the user chooses the node's context menu
+action. Relative paths resolve from the document's directory and `~/`
+resolves from the user's home. The originating diagram stays open when
+CED switches workspaces. CED can display the last graph read-only while the
+new workspace loads or remains untrusted.
+
 Protocol 2 supports `editNode` and `removeNodes`. Protocol 1 supports bounded
 placement and the original `moveNode`, `addNode` and `addLink` edits. The extension applies document changes through `documents/applyEdits` with
 that revision as `expectedVersion`. CED requests a new graph after the buffer

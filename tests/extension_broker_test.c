@@ -245,7 +245,7 @@ int main(void) {
     manager = calloc(1,sizeof *manager); process = calloc(1,sizeof *process); assert(manager && process);
     manager->count = 1; manager->trusted = true; manager->generation = 1;
     strcpy(manager->workspace,root); strcpy(manager->workspace_id,"test-workspace");
-    manager->host = (CedExtensionHost){&host,context,document,commit,message,NULL};
+    manager->host = (CedExtensionHost){&host,context,document,commit,message,NULL,NULL};
     pthread_mutex_init(&process->mutex,NULL);
     instance = &manager->instances[0]; instance->manager = manager; instance->process = process;
     strcpy(instance->session,"test-session"); instance->record.valid = instance->record.enabled = true;

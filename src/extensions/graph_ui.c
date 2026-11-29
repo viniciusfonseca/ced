@@ -19,6 +19,14 @@ static const float min_zoom = .25f, max_zoom = 4;
 enum { CORNER_EAST = 1, CORNER_SOUTH = 2 };
 enum { LINK_END_NONE, LINK_END_FROM, LINK_END_TO };
 
+static const char *const icon_labels[GRAPH_NODE_ICON_COUNT] = {
+    "Box", "Folder", "Code", "Database", "Server", "Layers", "Terminal", "Globe", "Monitor",
+};
+static const char *const icon_glyphs[GRAPH_NODE_ICON_COUNT] = {
+    CUI_ICON_BOX, CUI_ICON_FOLDER, CUI_ICON_CODE, CUI_ICON_DATABASE,
+    CUI_ICON_SERVER, CUI_ICON_LAYERS, CUI_ICON_TERMINAL, CUI_ICON_GLOBE, CUI_ICON_MONITOR,
+};
+
 static GraphTransform graph_transform(cui_rect bounds, const CedExtensionGraphView *v) {
     float z = v->zoom * fminf(bounds.w / CED_GRAPH_WIDTH, bounds.h / (CED_GRAPH_HEIGHT - CED_GRAPH_TOP));
     return (GraphTransform){
@@ -33,6 +41,12 @@ static cui_vec2 screen(GraphTransform t, cui_vec2 p) {
 
 static cui_vec2 world(GraphTransform t, cui_vec2 p) {
     return (cui_vec2){(p.x - t.x) / t.scale, CED_GRAPH_TOP + (p.y - t.y) / t.scale};
+}
+
+static int grid_spacing(float scale) {
+    int spacing = 24;
+    while (spacing * scale < 14) spacing *= 2;
+    return spacing;
 }
 
 static cui_vec2 corner_point(const CedGraphNode *n, int corner) {
@@ -259,12 +273,12 @@ static void draw_endpoint(cui_ctx *ui, cui_vec2 tip, int side, bool arrow, float
     }
 }
 
-static void draw_node_contents(cui_ctx *ui, cui_rect card, float zoom, const char *label, int len) {
+static void draw_node_contents(cui_ctx *ui, cui_rect card, float zoom, const char *label, int len, const char *glyph) {
     const cui_font font = CUI_FONT_MEDIUM;
     float footer = fminf(24 * zoom, card.h * .4f);
     cui_rect body = {card.x, card.y, card.w, card.h - footer};
     float icon = fminf(28 * zoom, fminf(body.w, body.h) * .72f);
-    if (icon >= 3) cui_draw_icon(ui, CUI_ICON_BOX, body, icon, CUI_C(ui, TEXT_SECONDARY));
+    if (icon >= 3) cui_draw_icon(ui, glyph, body, icon, CUI_C(ui, TEXT_SECONDARY));
 
     float hair = fminf(1, zoom);
     cui_draw_rect(ui, (cui_rect){card.x + hair, card.y + body.h, card.w - 2 * hair, hair},
@@ -306,7 +320,7 @@ static void draw_card(cui_ctx *ui, GraphTransform t, CedGraphNode node, bool hov
     if (raised) cui__draw_elevation(ui, r, radius, CUI_ELEVATION_FLOATING, 1);
     cui_draw_rect_border(ui, r, radius, bg, border, selected ? 2 : 1);
     if (dark) cui__draw_top_light(ui, r, radius, .045f);
-    draw_node_contents(ui, r, z, node.label, (int)strlen(node.label));
+    draw_node_contents(ui, r, z, node.label, (int)strlen(node.label), icon_glyphs[node.icon]);
 }
 
 static void graph_wheel_target(cui_ctx *ui, cui_id id, cui_rect bounds) {
@@ -333,8 +347,7 @@ static void paint_graph(cui_ctx *ui, cui_node *node, void *data) {
     bool dark = ui->mode == CUI_THEME_DARK;
     cui_color bg = dark ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), .45f) : CUI_C(ui, SURFACE_MUTED);
     cui_draw_rect(ui, bounds, CUI_CORNERS(0), bg);
-    float step = 24*t.scale;
-    while (step < 14) step *= 2;
+    float step = grid_spacing(t.scale) * t.scale;
     float x0 = t.x + ceilf((bounds.x - t.x) / step) * step;
     float y0 = t.y + ceilf((bounds.y - t.y) / step) * step;
     cui_color dot = cui_alpha(CUI_C(ui, BORDER_STRONG), dark ? .32f : .42f);
@@ -377,7 +390,7 @@ static void paint_graph(cui_ctx *ui, cui_node *node, void *data) {
             CedGraphAnchor target = paint->hover_anchor;
             cui_vec2 d = target.node >= 0 ? graph_endpoint(paint, t, target) : screen(t, paint->mouse);
             int side = target.node >= 0 ? target.side : (from.side + 2) % GRAPH_SIDE_COUNT;
-            draw_wire(ui, a, from.side, d, side, v->style, t.scale, cui_alpha(acc, .78f), false, bounds);
+            draw_wire(ui, a, from.side, d, side, GRAPH_SOLID, t.scale, cui_alpha(acc, .78f), false, bounds);
         }
         cui_draw_circle(ui, a, 5, acc);
     }
@@ -421,14 +434,14 @@ static bool add_anchor(cJSON *link, const char *name, CedGraphAnchor a) {
         cJSON_AddNumberToObject(end, "offset", a.offset);
 }
 
-static cJSON *link_edit(CedExtensionGraphView *v, const CedExtensionGraph *g, CedGraphAnchor from, CedGraphAnchor to) {
+static cJSON *link_edit(const CedExtensionGraph *g, CedGraphAnchor from, CedGraphAnchor to) {
     if (same_anchor(from, to)) return NULL;
     if (g->link_count == CED_GRAPH_MAX_LINKS) return NULL;
     cJSON *edit = cJSON_CreateObject(), *link = edit ? cJSON_AddObjectToObject(edit, "link") : NULL;
     if (link && cJSON_AddStringToObject(edit, "type", "addLink") &&
         add_anchor(link, "from", from) && add_anchor(link, "to", to) &&
-        cJSON_AddStringToObject(link, "style", ced_graph_styles[v->style]) &&
-        cJSON_AddStringToObject(link, "direction", ced_graph_directions[v->direction])) return edit;
+        cJSON_AddStringToObject(link, "style", ced_graph_styles[GRAPH_SOLID]) &&
+        cJSON_AddStringToObject(link, "direction", ced_graph_directions[GRAPH_FORWARD])) return edit;
     cJSON_Delete(edit);
     return NULL;
 }
@@ -475,7 +488,7 @@ static cJSON *finish_gesture(CedExtensionGraphView *v, const GraphPaint *paint, 
     }
     if (editable && to.node >= 0 && (v->linking || v->press_anchor.node >= 0)) {
         if (v->linking || v->moved) {
-            cJSON *edit = link_edit(v, g, v->linking ? v->from : v->press_anchor, to);
+            cJSON *edit = link_edit(g, v->linking ? v->from : v->press_anchor, to);
             if (edit) v->linking = false;
             return edit;
         }
@@ -492,20 +505,42 @@ static int graph_position(float position) {
     return (int)roundf(cui__clampf(position, -CED_GRAPH_MAX_COORDINATE, CED_GRAPH_MAX_COORDINATE));
 }
 
-static void drag_geometry(CedExtensionGraphView *v, const CedGraphNode *n, float dx, float dy) {
-    v->drag_w = n->w;
-    v->drag_h = n->h;
+static int snap_to_grid(float position, int origin, int spacing, int min, int max) {
+    double first = ceil((double)(min - origin) / spacing);
+    double last = floor((double)(max - origin) / spacing);
+    if (first > last) return (int)roundf(cui__clampf(position, min, max));
+    double nearest = round(((double)position - origin) / spacing);
+    return origin + (int)CUI_CLAMP(nearest, first, last) * spacing;
+}
+
+static void drag_geometry(CedExtensionGraphView *v, const CedGraphNode *n, float dx, float dy, int spacing) {
+    const int limit = CED_GRAPH_MAX_COORDINATE;
     if (v->resize_corner < 0) {
-        v->drag_x = graph_position(n->x + dx);
-        v->drag_y = graph_position(n->y + dy);
+        v->drag_x = snap_to_grid(n->x + dx, 0, spacing, -limit, limit);
+        v->drag_y = snap_to_grid(n->y + dy, CED_GRAPH_TOP, spacing, -limit, limit);
+        v->drag_w = n->w;
+        v->drag_h = n->h;
         return;
     }
     bool east = (v->resize_corner & CORNER_EAST) != 0, south = (v->resize_corner & CORNER_SOUTH) != 0;
     int right = n->x + n->w, bottom = n->y + n->h;
-    v->drag_w = (int)roundf(CUI_CLAMP(east ? n->w + dx : right - graph_position(n->x + dx), 40, CED_GRAPH_WIDTH));
-    v->drag_h = (int)roundf(CUI_CLAMP(south ? n->h + dy : bottom - graph_position(n->y + dy), 28, CED_GRAPH_HEIGHT));
-    v->drag_x = east ? n->x : right - v->drag_w;
-    v->drag_y = south ? n->y : bottom - v->drag_h;
+    /* Snap the dragged edges and keep the opposite corner fixed. */
+    if (east) {
+        v->drag_x = n->x;
+        v->drag_w = snap_to_grid(right + dx, 0, spacing, n->x + 40, n->x + CED_GRAPH_WIDTH) - n->x;
+    } else {
+        v->drag_x = snap_to_grid(n->x + dx, 0, spacing, CUI_MAX(-limit, right - CED_GRAPH_WIDTH),
+                                 CUI_MIN(limit, right - 40));
+        v->drag_w = right - v->drag_x;
+    }
+    if (south) {
+        v->drag_y = n->y;
+        v->drag_h = snap_to_grid(bottom + dy, CED_GRAPH_TOP, spacing, n->y + 28, n->y + CED_GRAPH_HEIGHT) - n->y;
+    } else {
+        v->drag_y = snap_to_grid(n->y + dy, CED_GRAPH_TOP, spacing, CUI_MAX(-limit, bottom - CED_GRAPH_HEIGHT),
+                                 CUI_MIN(limit, bottom - 28));
+        v->drag_h = bottom - v->drag_y;
+    }
 }
 
 static void clamp_pan(CedExtensionGraphView *v) {
@@ -615,10 +650,10 @@ static cJSON *graph_input(cui_ctx *ui, CedExtensionGraphView *v, GraphPaint *p, 
     float dx = p->mouse.x - v->press.x, dy = p->mouse.y - v->press.y;
     if (ui->mouse_inside) {
         v->moved |= hypotf(dx, dy) * t.scale >= 3;
-        if (v->drag_node >= 0) {
+        if (v->moved && v->drag_node >= 0) {
             const CedGraphNode *n = &p->graph->nodes[v->drag_node];
-            if (v->moved && !v->selected_nodes[v->drag_node]) select_at(v, v->drag_node, -1, extend);
-            drag_geometry(v, n, dx, dy);
+            if (!v->selected_nodes[v->drag_node]) select_at(v, v->drag_node, -1, extend);
+            drag_geometry(v, n, dx, dy, grid_spacing(t.scale));
         }
     }
     if (!hit.pressed) {
@@ -659,7 +694,7 @@ static cJSON *remove_elements(const CedExtensionGraph *g, const CedExtensionGrap
     return NULL;
 }
 
-static cJSON *graph_menu(cui_ctx *ui, CedExtensionGraphView *v, const GraphPaint *paint) {
+static cJSON *graph_menu(cui_ctx *ui, CedExtensionGraphView *v, const GraphPaint *paint, bool editable) {
     const CedExtensionGraph *g = paint->graph;
     if (paint->hover && cui_mouse_clicked(ui, CUI_MOUSE_RIGHT)) {
         v->menu_key = v->key;
@@ -669,44 +704,72 @@ static cJSON *graph_menu(cui_ctx *ui, CedExtensionGraphView *v, const GraphPaint
         v->linking = v->pressed = false;
     }
     cJSON *edit = NULL;
+    bool has_directory = v->menu_node >= 0 && v->menu_node < g->node_count &&
+        g->directories[v->menu_node][strspn(g->directories[v->menu_node], " \t")];
+    if (!editable && !has_directory) return NULL;
     cui_context_menu(ui, "graph-context") {
         /* The canvas is the trigger, but the menu should fit its items. */
         ui->nodes[cui__current(ui)].min_w = 180;
         bool stale = v->menu_key != v->key;
         if (v->menu_node >= 0 && v->menu_node < g->node_count) {
-            if (cui_menu_item(ui, "Edit Node…", .icon = CUI_ICON_SQUARE_PEN, .disabled = stale)) {
+            if (has_directory && cui_menu_item(ui, "Open Directory in CED", .icon = CUI_ICON_FOLDER_OPEN, .disabled = stale))
+                v->directory_node = v->menu_node;
+            if (editable && cui_menu_item(ui, "Edit Node…", .icon = CUI_ICON_SQUARE_PEN, .disabled = stale)) {
                 const CedGraphNode *n = &g->nodes[v->menu_node];
                 memcpy(v->label, n->label, sizeof v->label);
-                v->node_width = n->w;
-                v->node_height = n->h;
+                v->icon = n->icon;
+                memcpy(v->directory, g->directories[v->menu_node], sizeof v->directory);
                 v->editing = true;
             }
-            if (cui_menu_item(ui, "Remove Node", .icon = CUI_ICON_TRASH_2, .danger = true, .disabled = stale))
+            if (editable && cui_menu_item(ui, "Remove Node", .icon = CUI_ICON_TRASH_2, .danger = true, .disabled = stale))
                 edit = remove_elements(g, v, v->menu_node, -1, 0);
-        } else if (v->menu_link >= 0 && v->menu_link < g->link_count) {
+        } else if (editable && v->menu_link >= 0 && v->menu_link < g->link_count) {
             if (cui_menu_item(ui, "Remove Link", .icon = CUI_ICON_TRASH_2, .danger = true, .disabled = stale))
                 edit = remove_elements(g, v, -1, v->menu_link, 0);
-        } else if (cui_menu_item(ui, "Add Node", .icon = CUI_ICON_PLUS,
+        } else if (editable && cui_menu_item(ui, "Add Node", .icon = CUI_ICON_PLUS,
                                  .disabled = stale || g->node_count == CED_GRAPH_MAX_NODES)) {
             edit = position_edit("addNode", -1, graph_position(v->menu_point.x), graph_position(v->menu_point.y));
         }
-        if (any_selected(v->selected_nodes, g->node_count) &&
+        if (editable && any_selected(v->selected_nodes, g->node_count) &&
             cui_menu_item(ui, "Remove Selected Nodes", .icon = CUI_ICON_TRASH_2, .danger = true, .disabled = stale))
             edit = remove_elements(g, v, -1, -1, REMOVE_SELECTED_NODES);
-        if (any_selected(v->selected_links, g->link_count) &&
+        if (editable && any_selected(v->selected_links, g->link_count) &&
             cui_menu_item(ui, "Remove Selected Links", .icon = CUI_ICON_TRASH_2, .danger = true, .disabled = stale))
             edit = remove_elements(g, v, -1, -1, REMOVE_SELECTED_LINKS);
     }
     return edit;
 }
 
-static cJSON *node_dialog(cui_ctx *ui, CedExtensionGraphView *v) {
+static cJSON *node_details_edit(const CedExtensionGraphView *v, const CedExtensionGraph *g) {
+    cJSON *edit = cJSON_CreateObject();
+    if (edit && cJSON_AddStringToObject(edit, "type", "editNode") &&
+        cJSON_AddNumberToObject(edit, "node", v->menu_node) &&
+        cJSON_AddStringToObject(edit, "label", v->label)) {
+        if (g->node_details) {
+            const char *directory = v->directory[strspn(v->directory, " \t")] ? v->directory : "";
+            if (cJSON_AddStringToObject(edit, "icon", ced_graph_node_icons[v->icon]) &&
+                cJSON_AddStringToObject(edit, "localDirectoryPath", directory)) return edit;
+        } else {
+            const CedGraphNode *node = &g->nodes[v->menu_node];
+            if (cJSON_AddNumberToObject(edit, "width", node->w) &&
+                cJSON_AddNumberToObject(edit, "height", node->h)) return edit;
+        }
+    }
+    cJSON_Delete(edit);
+    return NULL;
+}
+
+static cJSON *node_dialog(cui_ctx *ui, CedExtensionGraphView *v, const CedExtensionGraph *g) {
     cJSON *edit = NULL;
     cui_dialog(ui, "Edit Node", &v->editing, .width = 400) {
         bool submitted = (cui_input(ui, "node-label", v->label, sizeof v->label, .label = "Label", .autofocus = true)
                           & CUI_SUBMITTED) != 0;
-        cui_number(ui, "node-width", &v->node_width, 40, CED_GRAPH_WIDTH, .label = "Width", .step = 1);
-        cui_number(ui, "node-height", &v->node_height, 28, CED_GRAPH_HEIGHT, .label = "Height", .step = 1);
+        if (g->node_details) {
+            cui_select(ui, "node-icon", icon_labels, GRAPH_NODE_ICON_COUNT, &v->icon,
+                       .label = "Icon", .icons = icon_glyphs, .searchable = true);
+            submitted |= (cui_input(ui, "node-directory", v->directory, sizeof v->directory,
+                                    .label = "Local Directory Path") & CUI_SUBMITTED) != 0;
+        }
         int characters = 0;
         for (const unsigned char *p = (const unsigned char *)v->label; *p; p++)
             if ((*p & 0xc0) != 0x80) characters++;
@@ -715,14 +778,8 @@ static cJSON *node_dialog(cui_ctx *ui, CedExtensionGraphView *v) {
             if (cui_button(ui, "Close", .variant = CUI_BUTTON_DEFAULT)) v->editing = false;
             bool save = cui_button(ui, "Save", .variant = CUI_BUTTON_PRIMARY, .disabled = characters > 128);
             if (v->editing && characters <= 128 && (save || submitted)) {
-                edit = cJSON_CreateObject();
-                if (!edit || !cJSON_AddStringToObject(edit, "type", "editNode") ||
-                    !cJSON_AddNumberToObject(edit, "node", v->menu_node) || !cJSON_AddStringToObject(edit, "label", v->label) ||
-                    !cJSON_AddNumberToObject(edit, "width", round(v->node_width)) ||
-                    !cJSON_AddNumberToObject(edit, "height", round(v->node_height))) {
-                    cJSON_Delete(edit);
-                    edit = NULL;
-                } else v->editing = false;
+                edit = node_details_edit(v, g);
+                if (edit) v->editing = false;
             }
         }
     }
@@ -745,10 +802,8 @@ static cui_canvas_result graph_canvas(cui_ctx *ui, GraphPaint *paint, bool *keyb
 }
 
 cJSON *ced_extension_graph_body(cui_ctx *ui, CedExtensionGraphView *v, const CedExtensionPreview *preview, bool editable, bool busy) {
-    if (!v->zoom) {
-        v->zoom = 1;
-        v->direction = GRAPH_FORWARD;
-    }
+    v->directory_node = -1;
+    if (!v->zoom) v->zoom = 1;
     if (v->key != preview->key) {
         v->key = preview->key;
         v->editing = v->linking = v->pressed = false;
@@ -765,28 +820,25 @@ cJSON *ced_extension_graph_body(cui_ctx *ui, CedExtensionGraphView *v, const Ced
     if (!busy || v->serial != preview->serial) v->geometry_pending = v->endpoint_pending = false;
     v->serial = preview->serial;
 
-    cui_row(ui, .width = CUI_FILL, .gap = 8, .wrap = true) {
-        if (cui_icon_button(ui, CUI_ICON_ZOOM_OUT, .size = CUI_SIZE_SM, .tooltip = "Zoom out", .disabled = v->zoom <= min_zoom))
-            v->zoom = fmaxf(min_zoom, v->zoom / 1.25f);
-        if (cui_icon_button(ui, CUI_ICON_ZOOM_IN, .size = CUI_SIZE_SM, .tooltip = "Zoom in", .disabled = v->zoom >= max_zoom))
-            v->zoom = fminf(max_zoom, v->zoom * 1.25f);
-
-        if (editable) {
-            cui_push_disabled(ui, busy || cui_is_disabled(ui));
-            char label[40];
-            snprintf(label, sizeof label, "Style: %s##style", ced_graph_styles[v->style]);
-            if (cui_button(ui, label, .size = CUI_SIZE_SM)) v->style = (v->style + 1) % GRAPH_STYLE_COUNT;
-            snprintf(label, sizeof label, "Arrow: %s##direction", ced_graph_directions[v->direction]);
-            if (cui_button(ui, label, .size = CUI_SIZE_SM)) v->direction = (v->direction + 1) % GRAPH_DIRECTION_COUNT;
-            cui_pop_disabled(ui);
-        }
-    }
     GraphPaint *paint = cui__frame_alloc(ui, sizeof *paint);
     *paint = (GraphPaint){.graph = preview->graph, .view = v, .hover_node = -1, .hover_link = -1,
         .hover_corner = -1, .corner_node = -1, .hover_anchor = {.node = -1},
         .wheel_id = cui_make_id(ui, "extension-graph-wheel")};
     bool keyboard;
+    cui_box_begin(ui, &(cui_box){.dir = CUI_STACK, .width = CUI_FILL, .height = CUI_FILL,
+                                 .align = CUI_ALIGN_END, .justify = CUI_JUSTIFY_END, .clip = true});
     cui_canvas_result hit = graph_canvas(ui, paint, &keyboard);
+    cui_id canvas = ui->last_id;
+    cui_row(ui, .pad_right = 12, .pad_bottom = 12, .gap = 6) {
+        if (cui_icon_button(ui, CUI_ICON_ZOOM_OUT, .size = CUI_SIZE_SM, .variant = CUI_BUTTON_SECONDARY,
+                            .tooltip = "Zoom out", .disabled = v->zoom <= min_zoom))
+            v->zoom = fmaxf(min_zoom, v->zoom / 1.25f);
+        if (cui_icon_button(ui, CUI_ICON_ZOOM_IN, .size = CUI_SIZE_SM, .variant = CUI_BUTTON_SECONDARY,
+                            .tooltip = "Zoom in", .disabled = v->zoom >= max_zoom))
+            v->zoom = fminf(max_zoom, v->zoom * 1.25f);
+    }
+    cui_box_end(ui);
+    ui->last_id = canvas; /* Keep the context menu attached to the canvas. */
     cui_popup *menu = cui__popup_get(ui, cui_make_id(ui, "graph-context") ^ 0xC7Cu, false);
     bool menu_open = menu && menu->open;
     /* CUI keeps a context menu open on its trigger, which here fills the canvas. */
@@ -805,7 +857,7 @@ cJSON *ced_extension_graph_body(cui_ctx *ui, CedExtensionGraphView *v, const Ced
             v->linking = false;
         }
     }
-    if (!edit && editable && !busy && !v->editing && !v->panning) edit = graph_menu(ui, v, paint);
-    if (!edit) edit = node_dialog(ui, v);
+    if (!edit && !busy && !v->editing && !v->panning) edit = graph_menu(ui, v, paint, editable);
+    if (!edit) edit = node_dialog(ui, v, preview->graph);
     return edit;
 }

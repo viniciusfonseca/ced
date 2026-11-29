@@ -21,6 +21,7 @@ typedef struct {
 
 void ced_extension_preview_body(cui_ctx *ui, CedExtensionPreviewView *view, CedExtensionInstance *instance,
                                 const CedExtensionRenderer *renderer, const CedDocument *document);
+void ced_extension_kept_diagram_body(cui_ctx *ui, CedExtensionPreviewView *view, const CedExtensionPreview *preview);
 void ced_extension_preview_view_clear(cui_ctx *ui, CedExtensionPreviewView *view);
 
 #endif
