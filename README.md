@@ -19,11 +19,21 @@ A desktop text editor written in C99 with [CUI](https://github.com/yappologistic
 - Resizable sidebar, light/dark themes, and a command palette.
 - Status bar memory usage: the CED process's physical footprint on macOS (the metric used by Activity Monitor's Memory column), resident memory (RSS) on Linux, or working set on Windows, in MB (1 MB = 1,000,000 bytes). Refreshed every second; small differences can occur between tools due to sampling times. Shell and language-server child processes are excluded.
 
-## Build and run
+## Install
 
-Requirements: GNU Make, CMake 3.20+, a C compiler, Git, and Perl 5 on your PATH. Perl generates libvterm's encoding headers during the build. The primary supported platforms are **macOS and Linux**. On Linux, install the X11 development headers (`libx11-dev` on Debian/Ubuntu); file dialogs require `zenity` or `kdialog`.
+On **macOS and Linux**, the [CED installer](https://viniciusfonseca.github.io/ced/install.sh) downloads the source and its submodules, builds CED, and installs it for your user account.
+
+You need Git, GNU Make, CMake 3.20 or later, a C compiler, and Perl 5 on your PATH. Perl generates libvterm's encoding headers during the build. On Linux, also install the X11 development headers (`libx11-dev` on Debian and Ubuntu). File dialogs require `zenity` or `kdialog`.
+
+```sh
+curl -fsSL https://viniciusfonseca.github.io/ced/install.sh | sh
+```
+
+Launch `"$HOME/.local/bin/ced"` or open `~/Applications/CED.app` on macOS. Set `PREFIX` to change the installation prefix or `APPDIR` to change the macOS app directory. Use absolute paths for both. Close CED before rerunning the installer to upgrade.
 
 Experimental **native Windows** executables for x86, x64 and ARM64 can be cross-compiled through Docker. See [Docker build instructions](docker/README.md) and [Windows requirements and limitations](docker/WINDOWS.md). These builds use the Win32 backend and include the experimental extension host. Executable extensions need a Windows entrypoint for the corresponding CPU.
+
+## Build and run
 
 Clone this repository with `git clone --recurse-submodules`, or initialize the submodules in an existing checkout before configuring:
 
@@ -68,7 +78,7 @@ The first argument is the project folder. Remaining arguments are file paths rel
 
 Click the folder icon in the title bar to choose one of the last ten folders, or select **Open Folder…** at the bottom to browse for a different directory. The **Open Recent Folder** command also opens this menu. Recent folders are kept across sessions.
 
-## Install
+## Install from an existing checkout
 
 On macOS, install the app with its Finder and Dock icon:
 
